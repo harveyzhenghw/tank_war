@@ -501,6 +501,37 @@ describe('campaign enemy tuning', () => {
     expect(boss.reloadScale).toBeCloseTo(def.reloadScale * CAMPAIGN_ENEMY_MODS.reloadMul)
     expect(boss.damageScale).toBeCloseTo(def.damageScale * CAMPAIGN_ENEMY_MODS.damageMul)
   })
+
+  it('ramps enemy strength from the first to the last operation', () => {
+    const first = new Game({
+      mode: 'campaign',
+      mapId: 'downtown',
+      levelId: 'l1',
+      objective: 'elimination',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 1,
+      seed: 83,
+    })
+    const last = new Game({
+      mode: 'campaign',
+      mapId: 'citadel',
+      levelId: 'l10',
+      objective: 'elimination',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 1,
+      seed: 83,
+    })
+
+    const firstBot = first.world.tanks.find((tank) => tank.isBot)!
+    const lastBot = last.world.tanks.find((tank) => tank.isBot)!
+
+    expect(firstBot.speed).toBeLessThan(lastBot.speed)
+    expect(firstBot.reloadScale).toBeLessThan(lastBot.reloadScale)
+    expect(firstBot.damageScale).toBeLessThan(lastBot.damageScale)
+    expect(firstBot.maxHp).toBeLessThan(lastBot.maxHp)
+  })
 })
 
 describe('long-running simulation', () => {

@@ -164,7 +164,7 @@ export function spawnBot(
     isBot: true,
     name: 'Hostile',
     color: ENEMY_COLORS[colorIndex % ENEMY_COLORS.length],
-    hp: profile.hp,
+    hp: Math.round(profile.hp * (tuning?.hpMul ?? 1)),
     armor: profile.armor,
     speed: profile.speed * (tuning?.speedMul ?? 1),
     turnRate: profile.turnRate,
@@ -186,7 +186,9 @@ export function spawnBoss(
   tuning?: EnemyTuning,
 ): Tank {
   const scale = bossDifficultyScale(difficulty)
-  const hp = Math.round(boss.hp * scale)
+  // Bosses already scale with difficulty, so apply only half of the campaign HP ramp.
+  const bossHpMul = 1 + ((tuning?.hpMul ?? 1) - 1) * 0.5
+  const hp = Math.round(boss.hp * scale * bossHpMul)
   return addTank(world, {
     x: point.x,
     y: point.y,

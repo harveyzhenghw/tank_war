@@ -78,16 +78,52 @@ export interface EnemyTuning {
   speedMul: number
   reloadMul: number
   damageMul: number
+  hpMul: number
 }
 
 /**
  * Campaign-only handicap layered on top of the chosen difficulty profile.
+ * Used as a fallback when no operation is supplied.
  * Other modes (skirmish, CTF) keep the raw difficulty values.
  */
 export const CAMPAIGN_ENEMY_MODS: EnemyTuning = {
   speedMul: 0.45,
   reloadMul: 0.35,
   damageMul: 0.35,
+  hpMul: 1,
+}
+
+/** Enemy strength at the first and last campaign operations. */
+export const CAMPAIGN_ENEMY_RAMP: { start: EnemyTuning; end: EnemyTuning } = {
+  start: {
+    speedMul: 0.35,
+    reloadMul: 0.28,
+    damageMul: 0.28,
+    hpMul: 0.8,
+  },
+  end: {
+    speedMul: 1,
+    reloadMul: 1,
+    damageMul: 1,
+    hpMul: 1.15,
+  },
+}
+
+/**
+ * Interpolate the campaign handicap across the operation list.
+ * Early operations are noticeably gentler; the finale fights near the
+ * selected difficulty tier.
+ */
+export function campaignEnemyTuning(levelIndex: number, levelCount: number): EnemyTuning {
+  const span = Math.max(1, levelCount - 1)
+  const t = Math.min(1, Math.max(0, levelIndex / span))
+  const blend = (from: number, to: number) => from + (to - from) * t
+  return {
+    speedMul: blend(CAMPAIGN_ENEMY_RAMP.start.speedMul, CAMPAIGN_ENEMY_RAMP.end.speedMul),
+    reloadMul: blend(CAMPAIGN_ENEMY_RAMP.start.reloadMul, CAMPAIGN_ENEMY_RAMP.end.reloadMul),
+    damageMul: blend(CAMPAIGN_ENEMY_RAMP.start.damageMul, CAMPAIGN_ENEMY_RAMP.end.damageMul),
+    hpMul: blend(CAMPAIGN_ENEMY_RAMP.start.hpMul, CAMPAIGN_ENEMY_RAMP.end.hpMul),
+  }
 }
 
 export const DIFFICULTY_LABEL: Record<Difficulty, string> = {

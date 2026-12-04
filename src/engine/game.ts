@@ -9,12 +9,14 @@ import type {
 import type { PlayerControls, SfxName, Tank, World } from './types'
 import { EMPTY_CONTROLS } from './types'
 import { getMap } from '../data/maps'
+import { CAMPAIGN, getLevel } from '../data/campaign'
 import {
   DIFFICULTY,
   BOSS_ENRAGE_AT,
   FLAG_CAPTURE_COINS,
   FLAG_CAPTURE_SCORE,
   CAMPAIGN_ENEMY_MODS,
+  campaignEnemyTuning,
   type EnemyTuning,
 } from '../data/balance'
 import { BOSSES } from '../data/bosses'
@@ -178,7 +180,10 @@ export class Game {
   }
 
   private enemyTuning(): EnemyTuning | undefined {
-    return this.options.mode === 'campaign' ? CAMPAIGN_ENEMY_MODS : undefined
+    if (this.options.mode !== 'campaign') return undefined
+    const level = this.options.levelId ? getLevel(this.options.levelId) : undefined
+    if (!level) return CAMPAIGN_ENEMY_MODS
+    return campaignEnemyTuning(level.index, CAMPAIGN.length)
   }
 
   private spawnBots(count: number): void {
