@@ -20,8 +20,10 @@ export function ControlsScreen({ onBack }: Props) {
               <tr>
                 <td>Drive</td>
                 <td>
-                  <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> — the hull turns toward
-                  the direction you press
+                  <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> — assisted mode steers
+                  toward the direction you press and reverses when you pull back; classic tank
+                  mode uses <kbd>W</kbd>/<kbd>S</kbd> throttle and <kbd>A</kbd>/<kbd>D</kbd>{' '}
+                  turn. Switch in Settings.
                 </td>
               </tr>
               <tr>

@@ -1,18 +1,23 @@
-import type { BulletState, MatchState, Role, TankState } from './simulation'
-import { MAX_HP } from './simulation'
+import type { Vec2 } from '../engine/math'
+import type { PlayerId } from '../net/types'
+import type { BulletState, MatchState, PlayerSlot, TankState } from '../sim/arena'
+import { MAX_HP } from '../sim/arena'
 import {
   ARENA_HEIGHT,
   ARENA_WIDTH,
   BULLET_RADIUS,
-  CLIENT_COLOR,
-  HOST_COLOR,
   TANK_RADIUS,
   WALLS,
-} from './map'
+  playerColor,
+} from '../sim/map'
 
 export interface RenderOptions {
-  localRole: Role
+  localId: PlayerId | null
   rtt: number | null
+  shake?: number
+  aim?: Vec2 | null
+  waiting?: boolean
+  waitingText?: string
 }
 
 function roundRect(
@@ -97,9 +102,13 @@ function drawWalls(ctx: CanvasRenderingContext2D): void {
   }
 }
 
-function drawBullets(ctx: CanvasRenderingContext2D, bullets: BulletState[]): void {
+function drawBullets(
+  ctx: CanvasRenderingContext2D,
+  bullets: BulletState[],
+  colors: Record<PlayerId, string>,
+): void {
   for (const bullet of bullets) {
-    const color = bullet.owner === 'host' ? '#9df4de' : '#ffd77a'
+    const color = colors[bullet.owner] ?? '#e9b949'
     const speed = Math.hypot(bullet.vx, bullet.vy) || 1
     const tx = bullet.x - (bullet.vx / speed) * 20
     const ty = bullet.y - (bullet.vy / speed) * 20
@@ -128,6 +137,7 @@ function drawTank(
   tank: TankState,
   color: string,
   label: string,
+  local: boolean,
 ): void {
   if (!tank.alive) {
     ctx.save()
@@ -148,7 +158,7 @@ function drawTank(
   ctx.ellipse(3, 5, TANK_RADIUS + 7, TANK_RADIUS + 2, 0, 0, Math.PI * 2)
   ctx.fill()
 
-  ctx.rotate(tank.bodyAngle)
+  ctx.rotate(tank.hullAngle)
 
   ctx.fillStyle = '#1a2118'
   roundRect(ctx, -22, -20, 44, 40, 5)
@@ -246,8 +256,54 @@ function drawTank(
   ctx.font = '600 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
   ctx.textAlign = 'center'
   ctx.textBaseline = 'bottom'
-  ctx.fillStyle = 'rgba(233, 237, 223, 0.78)'
-  ctx.fillText(label, tank.x, barY - 4)
+  ctx.fillStyle = local ? color : 'rgba(233, 237, 223, 0.78)'
+  ctx.fillText(local ? `${label} · YOU` : label, tank.x, barY - 4)
+}
+
+function drawCrosshair(
+  ctx: CanvasRenderingContext2D,
+  aim: Vec2 | null | undefined,
+  color: string,
+): void {
+  if (!aim) return
+  const x = Math.max(20, Math.min(ARENA_WIDTH - 20, aim.x))
+  const y = Math.max(70, Math.min(ARENA_HEIGHT - 20, aim.y))
+  ctx.save()
+  ctx.strokeStyle = color
+  ctx.globalAlpha = 0.8
+  ctx.lineWidth = 1.5
+  ctx.beginPath()
+  ctx.arc(x, y, 9, 0, Math.PI * 2)
+  ctx.stroke()
+  ctx.beginPath()
+  ctx.moveTo(x - 15, y)
+  ctx.lineTo(x - 4, y)
+  ctx.moveTo(x + 4, y)
+  ctx.lineTo(x + 15, y)
+  ctx.moveTo(x, y - 15)
+  ctx.lineTo(x, y - 4)
+  ctx.moveTo(x, y + 4)
+  ctx.lineTo(x, y + 15)
+  ctx.stroke()
+  ctx.fillStyle = color
+  ctx.beginPath()
+  ctx.arc(x, y, 1.6, 0, Math.PI * 2)
+  ctx.fill()
+  ctx.restore()
+}
+
+function truncate(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+): string {
+  if (ctx.measureText(text).width <= maxWidth) return text
+  let value = text
+  while (value.length > 1) {
+    value = value.slice(0, -1)
+    if (ctx.measureText(`${value}…`).width <= maxWidth) break
+  }
+  return `${value}…`
 }
 
 function panel(
@@ -255,43 +311,49 @@ function panel(
   x: number,
   y: number,
   width: number,
-  role: Role,
-  tank: TankState,
-  wins: number,
+  slot: PlayerSlot,
   local: boolean,
 ): void {
-  const color = role === 'host' ? HOST_COLOR : CLIENT_COLOR
-  const name = role === 'host' ? 'HOST' : 'GUEST'
-  const hp = Math.max(0, Math.round(tank.hp))
+  const color = playerColor(slot.color)
+  const hp = Math.max(0, Math.round(slot.tank.hp))
 
   ctx.fillStyle = 'rgba(8, 11, 7, 0.86)'
-  roundRect(ctx, x, y, width, 35, 7)
+  roundRect(ctx, x, y, width, 34, 7)
   ctx.fill()
-  ctx.strokeStyle = `${color}55`
-  ctx.lineWidth = 1
+  ctx.strokeStyle = local ? `${color}cc` : `${color}55`
+  ctx.lineWidth = local ? 1.5 : 1
   ctx.stroke()
 
   ctx.textAlign = 'left'
   ctx.textBaseline = 'alphabetic'
   ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
   ctx.fillStyle = color
-  ctx.fillText(local ? `${name} · YOU` : name, x + 10, y + 13)
+  const label = local ? `${slot.name} · YOU` : slot.name
+  ctx.fillText(truncate(ctx, label, width - 48), x + 9, y + 13)
+
   ctx.fillStyle = 'rgba(233, 237, 223, 0.7)'
   ctx.font = '600 9px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
   ctx.textAlign = 'right'
-  ctx.fillText(`${wins} W`, x + width - 10, y + 13)
+  ctx.fillText(`${slot.wins} W`, x + width - 9, y + 13)
 
   ctx.fillStyle = 'rgba(255, 255, 255, 0.1)'
-  roundRect(ctx, x + 10, y + 19, width - 20, 7, 3)
+  roundRect(ctx, x + 9, y + 19, width - 18, 7, 3)
   ctx.fill()
   ctx.fillStyle = hp > 50 ? '#5fd68a' : hp > 25 ? '#e9b949' : '#e2574c'
-  roundRect(ctx, x + 10, y + 19, Math.max(0.01, ((width - 20) * hp) / MAX_HP), 7, 3)
+  roundRect(
+    ctx,
+    x + 9,
+    y + 19,
+    Math.max(0.01, ((width - 18) * hp) / MAX_HP),
+    7,
+    3,
+  )
   ctx.fill()
 
   ctx.fillStyle = 'rgba(233, 237, 223, 0.74)'
   ctx.font = '600 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
   ctx.textAlign = 'right'
-  ctx.fillText(`${hp} HP`, x + width - 10, y + 33)
+  ctx.fillText(`${hp} HP`, x + width - 9, y + 32)
 }
 
 function drawHud(
@@ -299,34 +361,36 @@ function drawHud(
   state: MatchState,
   options: RenderOptions,
 ): void {
-  const localRole = options.localRole
-
   ctx.fillStyle = 'rgba(5, 8, 5, 0.72)'
   ctx.fillRect(0, 0, ARENA_WIDTH, 58)
 
-  panel(ctx, 16, 11, 260, 'host', state.host, state.wins.host, localRole === 'host')
-  panel(
-    ctx,
-    ARENA_WIDTH - 276,
-    11,
-    260,
-    'client',
-    state.client,
-    state.wins.client,
-    localRole === 'client',
-  )
+  const slots = state.order
+    .map((id) => state.players[id])
+    .filter((slot): slot is PlayerSlot => Boolean(slot))
+  const count = Math.max(1, slots.length)
+  const gap = 8
+  const margin = 16
+  const width = (ARENA_WIDTH - margin * 2 - gap * (count - 1)) / count
+  slots.forEach((slot, index) => {
+    panel(
+      ctx,
+      margin + index * (width + gap),
+      8,
+      width,
+      slot,
+      slot.id === options.localId,
+    )
+  })
 
   ctx.textAlign = 'center'
   ctx.textBaseline = 'alphabetic'
   ctx.fillStyle = 'rgba(233, 185, 73, 0.9)'
-  ctx.font = '700 10px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
-  ctx.fillText('ONLINE DUEL', ARENA_WIDTH / 2, 23)
+  ctx.font = '700 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+  ctx.fillText('ONLINE · LAST TANK STANDING · FIRST TO 3', ARENA_WIDTH / 2, 54)
   ctx.fillStyle = 'rgba(233, 237, 223, 0.56)'
-  ctx.font = '600 8px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+  ctx.textAlign = 'right'
   const rtt = options.rtt === null ? 'MEASURING' : `${Math.round(options.rtt)} MS`
-  ctx.fillText(rtt, ARENA_WIDTH / 2, 37)
-  ctx.fillStyle = 'rgba(233, 237, 223, 0.32)'
-  ctx.fillText('W/S DRIVE · A/D TURN · MOUSE AIM', ARENA_WIDTH / 2, 49)
+  ctx.fillText(rtt, ARENA_WIDTH - 16, 54)
 }
 
 export function drawOnlineGame(
@@ -344,11 +408,45 @@ export function drawOnlineGame(
 
   ctx.setTransform(1, 0, 0, 1, 0, 0)
   ctx.clearRect(0, 0, ARENA_WIDTH, ARENA_HEIGHT)
+
+  const shake = options.shake ?? 0
+  ctx.save()
+  if (shake > 0.2) {
+    ctx.translate(
+      (Math.random() - 0.5) * shake,
+      (Math.random() - 0.5) * shake,
+    )
+  }
   drawArena(ctx)
   drawWalls(ctx)
-  drawBullets(ctx, state.bullets)
-  drawTank(ctx, state.host, HOST_COLOR, 'HOST')
-  drawTank(ctx, state.client, CLIENT_COLOR, 'GUEST')
+
+  const colors: Record<PlayerId, string> = {}
+  for (const id of state.order) {
+    const slot = state.players[id]
+    if (slot) colors[id] = playerColor(slot.color)
+  }
+  drawBullets(ctx, state.bullets, colors)
+
+  for (const id of state.order) {
+    const slot = state.players[id]
+    if (!slot) continue
+    drawTank(
+      ctx,
+      slot.tank,
+      playerColor(slot.color),
+      slot.name,
+      id === options.localId,
+    )
+  }
+
+  const local = options.localId ? state.players[options.localId] : null
+  drawCrosshair(
+    ctx,
+    options.aim,
+    local ? playerColor(local.color) : 'rgba(233, 237, 223, 0.8)',
+  )
+  ctx.restore()
+
   drawHud(ctx, state, options)
 
   if (state.phase === 'countdown') {
@@ -363,5 +461,19 @@ export function drawOnlineGame(
     ctx.fillStyle = 'rgba(233, 237, 223, 0.74)'
     ctx.font = '700 12px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
     ctx.fillText('GET READY', ARENA_WIDTH / 2, ARENA_HEIGHT / 2 + 64)
+  }
+
+  if (options.waiting) {
+    ctx.fillStyle = 'rgba(5, 8, 5, 0.62)'
+    ctx.fillRect(0, 58, ARENA_WIDTH, ARENA_HEIGHT - 58)
+    ctx.textAlign = 'center'
+    ctx.textBaseline = 'middle'
+    ctx.fillStyle = 'rgba(233, 237, 223, 0.9)'
+    ctx.font = '700 16px ui-monospace, SFMono-Regular, Menlo, Consolas, monospace'
+    ctx.fillText(
+      options.waitingText ?? 'WAITING FOR PLAYERS…',
+      ARENA_WIDTH / 2,
+      ARENA_HEIGHT / 2,
+    )
   }
 }

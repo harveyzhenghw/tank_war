@@ -36,6 +36,10 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
+        // Never answer an API request with the app shell. PeerJS signaling is
+        // a WebSocket and TURN is UDP/TCP, so a service worker cannot touch
+        // them; this only guards the credential proxy and future API routes.
+        navigateFallbackDenylist: [/^\/api\//],
       },
       devOptions: { enabled: false },
     }),

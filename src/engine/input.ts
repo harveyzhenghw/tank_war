@@ -1,5 +1,5 @@
-import type { PlayerControls, WeaponId } from './types'
-import type { View } from './math'
+import type { PlayerControls, SteerMode, WeaponId } from './types'
+import type { Vec2, View } from './math'
 import { screenToWorld } from './math'
 
 export interface KeyBinds {
@@ -75,6 +75,7 @@ const EMPTY_TOUCH: TouchState = {
 const EMPTY_CONTROLS: PlayerControls = {
   moveX: 0,
   moveY: 0,
+  steerMode: 'assisted',
   aimAngle: null,
   aimTarget: null,
   turretTurn: 0,
@@ -84,11 +85,33 @@ const EMPTY_CONTROLS: PlayerControls = {
   selectWeapon: null,
 }
 
+/** Radial deadzone with a gentle response curve for analog sticks. */
+function stickVector(
+  x: number,
+  y: number,
+  deadzone = 0.18,
+  curve = 1.25,
+): { x: number; y: number; mag: number } {
+  const raw = Math.hypot(x, y)
+  if (raw <= deadzone) return { x: 0, y: 0, mag: 0 }
+  const scaled = Math.min(1, (raw - deadzone) / (1 - deadzone))
+  const mag = Math.pow(scaled, curve)
+  return { x: (x / raw) * mag, y: (y / raw) * mag, mag }
+}
+
 export class InputManager {
   touch: TouchState = { ...EMPTY_TOUCH }
   private keys = new Set<string>()
   private pressed = new Set<string>()
-  private mouse = { x: 0, y: 0, left: false, right: false, movedAt: -1 }
+  private mouse = {
+    x: 0,
+    y: 0,
+    left: false,
+    right: false,
+    firePressed: false,
+    movedAt: -1,
+  }
+  private lastAim: Vec2 | null = null
   private view: View | null = null
   private padPrev: boolean[][] = [[], []]
   private now = 0
@@ -137,6 +160,7 @@ export class InputManager {
   endFrame(now: number): void {
     this.now = now
     this.pressed.clear()
+    this.mouse.firePressed = false
     this.cyclePulse = 0
     this.padPrev[0] = this.snapshotPad(0)
     this.padPrev[1] = this.snapshotPad(1)
@@ -166,6 +190,7 @@ export class InputManager {
     this.pressed.clear()
     this.mouse.left = false
     this.mouse.right = false
+    this.mouse.firePressed = false
   }
 
   private onMouseMove = (event: MouseEvent): void => {
@@ -175,7 +200,10 @@ export class InputManager {
   }
 
   private onMouseDown = (event: MouseEvent): void => {
-    if (event.button === 0) this.mouse.left = true
+    if (event.button === 0) {
+      this.mouse.left = true
+      this.mouse.firePressed = true
+    }
     if (event.button === 2) this.mouse.right = true
   }
 
@@ -188,12 +216,12 @@ export class InputManager {
     event.preventDefault()
   }
 
-  samplePlayer(index: number, binds: KeyBinds): PlayerControls {
+  samplePlayer(index: number, binds: KeyBinds, steerMode: SteerMode = 'assisted'): PlayerControls {
     if (index === 0) {
-      const controls = this.sampleKeyboard(binds)
+      const controls = this.sampleKeyboard(binds, steerMode)
       const pad = this.pad(0)
       if (pad && this.padHasInput(pad)) {
-        const gamepadControls = this.sampleGamepad(pad, 0)
+        const gamepadControls = this.sampleGamepad(pad, 0, steerMode)
         gamepadControls.moveX ||= controls.moveX
         gamepadControls.moveY ||= controls.moveY
         const merged = gamepadControls
@@ -210,8 +238,10 @@ export class InputManager {
     }
 
     const padOne = this.pad(1)
-    if (padOne && this.padHasInput(padOne)) return this.sampleGamepad(padOne, 1)
-    return this.samplePlayerTwo()
+    if (padOne && this.padHasInput(padOne)) {
+      return this.sampleGamepad(padOne, 1, steerMode)
+    }
+    return this.samplePlayerTwo(steerMode)
   }
 
   private applyTouch(controls: PlayerControls): void {
@@ -230,11 +260,12 @@ export class InputManager {
     if (t.overdrive) controls.overdrive = true
   }
 
-  private sampleKeyboard(binds: KeyBinds): PlayerControls {
-    const controls: PlayerControls = { ...EMPTY_CONTROLS }
+  private sampleKeyboard(binds: KeyBinds, steerMode: SteerMode): PlayerControls {
+    const controls: PlayerControls = { ...EMPTY_CONTROLS, steerMode }
     controls.moveX = (this.keys.has(binds.right) ? 1 : 0) - (this.keys.has(binds.left) ? 1 : 0)
     controls.moveY = (this.keys.has(binds.down) ? 1 : 0) - (this.keys.has(binds.up) ? 1 : 0)
-    controls.fire = this.mouse.left || this.keys.has(binds.fire)
+    controls.fire =
+      this.mouse.left || this.mouse.firePressed || this.keys.has(binds.fire)
     controls.overdrive = this.mouse.right || this.keys.has(binds.overdrive)
     controls.turretTurn = (this.keys.has('KeyE') ? 1 : 0) - (this.keys.has('KeyQ') ? 1 : 0)
 
@@ -244,20 +275,24 @@ export class InputManager {
       if (this.pressed.has(code)) controls.selectWeapon = weapon
     }
 
-    const recentMouse = performance.now() - this.mouse.movedAt < 4000
-    if (recentMouse && this.view) {
+    // Mouse aim persists until the player deliberately switches to manual turret
+    // control or touch/gamepad aim takes over. It no longer expires on idle.
+    if (this.view && this.mouse.movedAt >= 0) {
       const rect = this.canvas.getBoundingClientRect()
       const sx = this.mouse.x - rect.left
       const sy = this.mouse.y - rect.top
       if (sx >= 0 && sy >= 0 && sx <= rect.width && sy <= rect.height) {
-        controls.aimTarget = screenToWorld(this.view, sx, sy)
+        this.lastAim = screenToWorld(this.view, sx, sy)
       }
+    }
+    if (this.lastAim && controls.turretTurn === 0) {
+      controls.aimTarget = { x: this.lastAim.x, y: this.lastAim.y }
     }
     return controls
   }
 
-  private samplePlayerTwo(): PlayerControls {
-    const controls: PlayerControls = { ...EMPTY_CONTROLS }
+  private samplePlayerTwo(steerMode: SteerMode): PlayerControls {
+    const controls: PlayerControls = { ...EMPTY_CONTROLS, steerMode }
     controls.moveX = (this.keys.has('ArrowRight') ? 1 : 0) - (this.keys.has('ArrowLeft') ? 1 : 0)
     controls.moveY = (this.keys.has('ArrowDown') ? 1 : 0) - (this.keys.has('ArrowUp') ? 1 : 0)
     controls.turretTurn =
@@ -280,27 +315,29 @@ export class InputManager {
     return pad.buttons.some((b) => b.pressed)
   }
 
-  private sampleGamepad(pad: Gamepad, padIndex: number): PlayerControls {
-    const controls: PlayerControls = { ...EMPTY_CONTROLS }
+  private sampleGamepad(
+    pad: Gamepad,
+    padIndex: number,
+    steerMode: SteerMode,
+  ): PlayerControls {
+    const controls: PlayerControls = { ...EMPTY_CONTROLS, steerMode }
     let mx = pad.axes[0] ?? 0
     let my = pad.axes[1] ?? 0
     if (pad.buttons[12]?.pressed) my -= 1
     if (pad.buttons[13]?.pressed) my += 1
     if (pad.buttons[14]?.pressed) mx -= 1
     if (pad.buttons[15]?.pressed) mx += 1
-    const mag = Math.hypot(mx, my)
-    if (mag > 0.16) {
-      const scale = Math.min(1, mag)
-      controls.moveX = (mx / (mag || 1)) * scale
-      controls.moveY = (my / (mag || 1)) * scale
+    const stick = stickVector(mx, my)
+    if (stick.mag > 0) {
+      controls.moveX = stick.x
+      controls.moveY = stick.y
     }
 
-    const ax = pad.axes[2] ?? 0
-    const ay = pad.axes[3] ?? 0
-    if (Math.hypot(ax, ay) > 0.3) controls.aimAngle = Math.atan2(ay, ax)
+    const aimStick = stickVector(pad.axes[2] ?? 0, pad.axes[3] ?? 0, 0.25, 1)
+    if (aimStick.mag > 0) controls.aimAngle = Math.atan2(aimStick.y, aimStick.x)
 
     controls.fire = Boolean(pad.buttons[0]?.pressed || pad.buttons[7]?.pressed)
-    controls.overdrive = Boolean(pad.buttons[1]?.pressed)
+    controls.overdrive = Boolean(pad.buttons[1]?.pressed || pad.buttons[6]?.pressed)
 
     const prev = this.padPrev[padIndex] ?? []
     const nowPressed = (i: number) => Boolean(pad.buttons[i]?.pressed) && !prev[i]

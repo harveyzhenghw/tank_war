@@ -153,6 +153,7 @@ export function sampleBot(world: World, tank: Tank, dt: number): PlayerControls 
   return {
     moveX,
     moveY,
+    steerMode: 'assisted',
     aimAngle,
     aimTarget: null,
     turretTurn: 0,

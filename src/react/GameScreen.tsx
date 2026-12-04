@@ -106,9 +106,15 @@ export function GameScreen({
       const dt = (now - last) / 1000
       last = now
       input.setView(renderer.view)
-      game.setControls(0, input.samplePlayer(0, settingsRef.current.binds))
+      game.setControls(
+        0,
+        input.samplePlayer(0, settingsRef.current.binds, settingsRef.current.steerMode),
+      )
       if ((options.players ?? 1) === 2) {
-        game.setControls(1, input.samplePlayer(1, settingsRef.current.binds))
+        game.setControls(
+          1,
+          input.samplePlayer(1, settingsRef.current.binds, settingsRef.current.steerMode),
+        )
       }
       game.update(dt)
       renderer.draw(game.world)

@@ -179,7 +179,12 @@ export default function App() {
   }
 
   if (screen.name === 'online') {
-    return <OnlineVersusScreen onBack={() => setScreen({ name: 'menu' })} />
+    return (
+      <OnlineVersusScreen
+        settings={settings}
+        onBack={() => setScreen({ name: 'menu' })}
+      />
+    )
   }
 
   if (screen.name === 'ctf') {

@@ -53,6 +53,11 @@ export function angleDiff(a: number, b: number): number {
   return d
 }
 
+/** Wrap an angle into (-PI, PI]. */
+export function wrapAngle(a: number): number {
+  return Math.atan2(Math.sin(a), Math.cos(a))
+}
+
 /** Rotate current angle toward target by at most maxStep radians. */
 export function rotateToward(current: number, target: number, maxStep: number): number {
   const d = angleDiff(current, target)

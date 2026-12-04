@@ -21,6 +21,7 @@ export type SkinId =
   | 'gold'
 export type BoosterId = 'ammoBelt' | 'hull' | 'armour' | 'loader' | 'stim' | 'shield'
 export type Difficulty = 'easy' | 'normal' | 'hard' | 'veteran'
+export type SteerMode = 'assisted' | 'tank'
 export type GameMode = 'campaign' | 'skirmish' | 'versus' | 'ctf'
 export type Objective =
   | 'elimination'
@@ -294,6 +295,7 @@ export interface World {
 export interface PlayerControls {
   moveX: number
   moveY: number
+  steerMode: SteerMode
   aimAngle: number | null
   aimTarget: Vec2 | null
   turretTurn: number
@@ -306,6 +308,7 @@ export interface PlayerControls {
 export const EMPTY_CONTROLS: PlayerControls = {
   moveX: 0,
   moveY: 0,
+  steerMode: 'assisted',
   aimAngle: null,
   aimTarget: null,
   turretTurn: 0,

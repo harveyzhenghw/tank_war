@@ -1,396 +1,460 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { RefObject } from 'react'
-import { angleDiff, clamp } from '../engine/math'
+import { angleDiff, clamp, fitView } from '../engine/math'
+import { InputManager } from '../engine/input'
+import type { KeyBinds } from '../engine/input'
+import type { PlayerControls, SfxName, SteerMode } from '../engine/types'
+import { EMPTY_CONTROLS } from '../engine/types'
+import type { PlayerId, Room } from '../net/types'
 import { drawOnlineGame } from './renderer'
 import {
-  BULLET_LIFETIME,
-  FIRE_COOLDOWN,
   FIXED_STEP,
+  MAX_HP,
   NEUTRAL_INPUT,
+  ROUND_BREAK,
   createInitialState,
+  reconcileTank,
+  removePlayer,
   resetRound,
+  resolveTankWalls,
+  separateTanks,
   stepMatch,
   stepTank,
-} from './simulation'
+} from '../sim/arena'
 import type {
-  BulletState,
+  MatchPlayer,
   MatchState,
   PlayerInput,
-  Role,
-  RoundWins,
   TankState,
-} from './simulation'
+} from '../sim/arena'
 import {
   PROTOCOL_VERSION,
-  serializeSnapshot,
-  type NetMessage,
+  createStartMessage,
+  parseNetMessage,
+  serializeSnapshotCompact,
   type SnapshotMessage,
 } from './protocol'
-import { ARENA_HEIGHT, ARENA_WIDTH } from './map'
+import {
+  pushSnapshot,
+  sampleSnapshots,
+  type BufferedSnapshot,
+} from './interpolation'
+import { ARENA_HEIGHT, ARENA_WIDTH } from '../sim/map'
 
 interface Options {
   canvasRef: RefObject<HTMLCanvasElement | null>
   enabled: boolean
-  role: Role | null
-  send: (message: NetMessage) => void
-}
-
-interface InputState {
-  up: boolean
-  down: boolean
-  left: boolean
-  right: boolean
-  fire: boolean
-  aimX: number
-  aimY: number
+  room: Room | null
+  binds: KeyBinds
+  steerMode: SteerMode
+  onSfx?: (name: SfxName) => void
+  onPause?: () => void
 }
 
 export interface RoundOverInfo {
-  winner: Role
-  wins: RoundWins
+  winner: PlayerId
+  wins: Record<PlayerId, number>
+  matchWinner: PlayerId | null
 }
 
-function freshInput(): InputState {
-  return {
-    up: false,
-    down: false,
-    left: false,
-    right: false,
-    fire: false,
-    aimX: ARENA_WIDTH / 2,
-    aimY: ARENA_HEIGHT / 2,
-  }
-}
+const SNAPSHOT_MS = 50
+const REMOTE_TIMEOUT_MS = 500
+const MAX_INPUT_HISTORY = 240
+const MAX_REMOTE_QUEUE = 120
 
 function cloneTank(tank: TankState): TankState {
   return { ...tank }
 }
 
-function inputFrom(state: InputState, seq: number): PlayerInput {
-  return {
-    seq,
-    up: state.up,
-    down: state.down,
-    left: state.left,
-    right: state.right,
-    fire: state.fire,
-    aimX: state.aimX,
-    aimY: state.aimY,
+function winsFromPlayers(
+  players: ReadonlyArray<{ id: PlayerId; wins: number }>,
+): Record<PlayerId, number> {
+  const wins: Record<PlayerId, number> = {}
+  for (const player of players) wins[player.id] = player.wins
+  return wins
+}
+
+function sameOrder(a: readonly PlayerId[], b: readonly PlayerId[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
   }
+  return true
 }
 
-function interpolateAngle(current: number, target: number, factor: number): number {
-  return current + angleDiff(current, target) * factor
-}
-
-export function useOnlineMatch({ canvasRef, enabled, role, send }: Options) {
-  const stateRef = useRef<MatchState>(createInitialState())
-  const viewRef = useRef<MatchState>(createInitialState())
+export function useOnlineMatch({
+  canvasRef,
+  enabled,
+  room,
+  binds,
+  steerMode,
+  onSfx,
+  onPause,
+}: Options) {
+  const stateRef = useRef<MatchState | null>(null)
+  const viewRef = useRef<MatchState | null>(null)
   const snapshotRef = useRef<SnapshotMessage | null>(null)
-  const snapshotAtRef = useRef(0)
+  const bufferRef = useRef<BufferedSnapshot[]>([])
   const predictedRef = useRef<TankState | null>(null)
-  const inputRef = useRef<InputState>(freshInput())
-  const remoteInputRef = useRef<PlayerInput>({ ...NEUTRAL_INPUT })
-  const remoteSeqRef = useRef(-1)
-  const seqRef = useRef(0)
-  const roundOverRef = useRef<Role | null>(null)
-  const pingSentRef = useRef(new Map<number, number>())
-  const rttRef = useRef<number | null>(null)
-  const sendRef = useRef(send)
-  const roleRef = useRef(role)
+  const localRenderRef = useRef<TankState | null>(null)
+  const netStatsRef = useRef({
+    at: 0,
+    bytesSent: 0,
+    bytesReceived: 0,
+    sentPerSec: 0,
+    receivedPerSec: 0,
+  })
+  const inputHistoryRef = useRef<PlayerInput[]>([])
+  const inputManagerRef = useRef<InputManager | null>(null)
+  const lastAimRef = useRef({ x: ARENA_WIDTH / 2, y: ARENA_HEIGHT / 2 })
+  const crosshairRef = useRef<{ x: number; y: number } | null>(null)
+  const remoteQueuesRef = useRef(new Map<PlayerId, PlayerInput[]>())
+  const remoteLastRef = useRef(new Map<PlayerId, PlayerInput>())
+  const remoteLastAtRef = useRef(new Map<PlayerId, number>())
+  const processedSeqRef = useRef(new Map<PlayerId, number>())
+  const seqRef = useRef(1)
+  const roundOverRef = useRef<string | null>(null)
+  const roundOverAtRef = useRef<number | null>(null)
+  const shakeRef = useRef(0)
+  const lastLocalHpRef = useRef(MAX_HP)
+  const lastSnapshotAtRef = useRef(0)
+  const lastCountdownRef = useRef(-1)
+  const lastRemoteMuzzlesRef = useRef(new Map<PlayerId, number>())
+  const roomRef = useRef(room)
   const enabledRef = useRef(enabled)
-  sendRef.current = send
-  roleRef.current = role
+  const bindsRef = useRef(binds)
+  const steerModeRef = useRef(steerMode)
+  const onSfxRef = useRef(onSfx)
+  const onPauseRef = useRef(onPause)
+  const startedRef = useRef(false)
+  const matchPlayersRef = useRef<MatchPlayer[]>([])
+  roomRef.current = room
   enabledRef.current = enabled
+  bindsRef.current = binds
+  steerModeRef.current = steerMode
+  onSfxRef.current = onSfx
+  onPauseRef.current = onPause
 
   const [roundOver, setRoundOver] = useState<RoundOverInfo | null>(null)
   const [rematchRequested, setRematchRequested] = useState(false)
+  const [started, setStarted] = useState(false)
+  const [matchPlayers, setMatchPlayers] = useState<MatchPlayer[]>([])
 
-  useEffect(() => {
-    if (!enabled || !role) return
-    const initial = createInitialState()
-    stateRef.current = initial
-    viewRef.current = createInitialState()
+  const setStartedBoth = useCallback((value: boolean) => {
+    startedRef.current = value
+    setStarted(value)
+  }, [])
+
+  const setPlayersBoth = useCallback((players: MatchPlayer[]) => {
+    matchPlayersRef.current = players
+    setMatchPlayers(players)
+  }, [])
+
+  const resetRuntime = useCallback(() => {
+    bufferRef.current = []
     snapshotRef.current = null
-    snapshotAtRef.current = 0
-    predictedRef.current = cloneTank(role === 'client' ? initial.client : initial.host)
-    remoteInputRef.current = { ...NEUTRAL_INPUT }
-    remoteSeqRef.current = -1
-    seqRef.current = 0
-    inputRef.current = freshInput()
+    predictedRef.current = null
+    localRenderRef.current = null
+    netStatsRef.current = {
+      at: 0,
+      bytesSent: 0,
+      bytesReceived: 0,
+      sentPerSec: 0,
+      receivedPerSec: 0,
+    }
+    inputHistoryRef.current = []
+    remoteQueuesRef.current.clear()
+    remoteLastRef.current.clear()
+    remoteLastAtRef.current.clear()
+    processedSeqRef.current.clear()
+    seqRef.current = 1
     roundOverRef.current = null
-    pingSentRef.current.clear()
-    rttRef.current = null
+    roundOverAtRef.current = null
+    lastLocalHpRef.current = MAX_HP
+    lastSnapshotAtRef.current = 0
+    lastCountdownRef.current = -1
+    lastRemoteMuzzlesRef.current.clear()
+    shakeRef.current = 0
     setRoundOver(null)
     setRematchRequested(false)
-  }, [enabled, role])
+  }, [])
+
+  useEffect(() => {
+    if (!enabled || !room) return
+    stateRef.current = null
+    viewRef.current = null
+    resetRuntime()
+    setStartedBoth(false)
+    setPlayersBoth([])
+  }, [enabled, room, resetRuntime, setPlayersBoth, setStartedBoth])
 
   useEffect(() => {
     if (!enabled) return
     const canvas = canvasRef.current
     if (!canvas) return
-
-    const aimFromPointer = (event: PointerEvent | MouseEvent) => {
-      const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return
-      inputRef.current.aimX = clamp(
-        ((event.clientX - rect.left) / rect.width) * ARENA_WIDTH,
-        0,
-        ARENA_WIDTH,
-      )
-      inputRef.current.aimY = clamp(
-        ((event.clientY - rect.top) / rect.height) * ARENA_HEIGHT,
-        0,
-        ARENA_HEIGHT,
-      )
-    }
-
-    const onKeyDown = (event: KeyboardEvent) => {
-      let handled = true
-      switch (event.code) {
-        case 'KeyW':
-          inputRef.current.up = true
-          break
-        case 'KeyS':
-          inputRef.current.down = true
-          break
-        case 'KeyA':
-          inputRef.current.left = true
-          break
-        case 'KeyD':
-          inputRef.current.right = true
-          break
-        default:
-          handled = false
-      }
-      if (handled) event.preventDefault()
-    }
-
-    const onKeyUp = (event: KeyboardEvent) => {
-      switch (event.code) {
-        case 'KeyW':
-          inputRef.current.up = false
-          break
-        case 'KeyS':
-          inputRef.current.down = false
-          break
-        case 'KeyA':
-          inputRef.current.left = false
-          break
-        case 'KeyD':
-          inputRef.current.right = false
-          break
-      }
-    }
-
-    const onPointerMove = (event: PointerEvent) => {
-      aimFromPointer(event)
-    }
-
-    const onPointerDown = (event: PointerEvent) => {
-      if (event.button !== 0) return
-      event.preventDefault()
-      aimFromPointer(event)
-      inputRef.current.fire = true
-      canvas.focus()
-    }
-
-    const onPointerUp = (event: PointerEvent) => {
-      if (event.button === 0) inputRef.current.fire = false
-    }
-
-    const onMouseMove = (event: MouseEvent) => {
-      // Pointer events are the primary path; this keeps older browsers usable.
-      aimFromPointer(event)
-    }
-
-    const onMouseDown = (event: MouseEvent) => {
-      if (event.button !== 0) return
-      aimFromPointer(event)
-      inputRef.current.fire = true
-    }
-
-    const onMouseUp = (event: MouseEvent) => {
-      if (event.button === 0) inputRef.current.fire = false
-    }
-
-    const onContextMenu = (event: Event) => event.preventDefault()
-
-    const sendNeutralInput = () => {
-      if (roleRef.current !== 'client') return
-      const input = inputFrom(inputRef.current, seqRef.current++)
-      sendRef.current({ ...input, t: 'input', v: PROTOCOL_VERSION })
-    }
-
-    const releaseInput = () => {
-      const input = inputRef.current
-      input.up = false
-      input.down = false
-      input.left = false
-      input.right = false
-      input.fire = false
-      sendNeutralInput()
-    }
-
-    const onVisibility = () => {
-      if (document.hidden) releaseInput()
-    }
-
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('keyup', onKeyUp)
-    window.addEventListener('pointerup', onPointerUp)
-    window.addEventListener('mousemove', onMouseMove)
-    window.addEventListener('mouseup', onMouseUp)
-    window.addEventListener('blur', releaseInput)
-    document.addEventListener('visibilitychange', onVisibility)
-    canvas.addEventListener('pointermove', onPointerMove)
-    canvas.addEventListener('pointerdown', onPointerDown)
-    canvas.addEventListener('mousedown', onMouseDown)
-    canvas.addEventListener('contextmenu', onContextMenu)
-
+    const manager = new InputManager(canvas, () => onPauseRef.current?.())
+    inputManagerRef.current = manager
     return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('keyup', onKeyUp)
-      window.removeEventListener('pointerup', onPointerUp)
-      window.removeEventListener('mousemove', onMouseMove)
-      window.removeEventListener('mouseup', onMouseUp)
-      window.removeEventListener('blur', releaseInput)
-      document.removeEventListener('visibilitychange', onVisibility)
-      canvas.removeEventListener('pointermove', onPointerMove)
-      canvas.removeEventListener('pointerdown', onPointerDown)
-      canvas.removeEventListener('mousedown', onMouseDown)
-      canvas.removeEventListener('contextmenu', onContextMenu)
+      manager.destroy()
+      if (inputManagerRef.current === manager) inputManagerRef.current = null
     }
-  }, [canvasRef, enabled])
+    // `started` matters because the canvas is only mounted once the match
+    // begins; without it this effect would run while the ref is still empty.
+  }, [canvasRef, enabled, started])
 
-  const applySnapshot = useCallback((snapshot: SnapshotMessage) => {
-    snapshotRef.current = snapshot
-    snapshotAtRef.current = performance.now()
-
-    if (roundOverRef.current !== snapshot.winner && snapshot.phase === 'roundOver') {
-      if (snapshot.winner) {
-        roundOverRef.current = snapshot.winner
-        setRoundOver({ winner: snapshot.winner, wins: { ...snapshot.wins } })
-      }
-    } else if (snapshot.phase !== 'roundOver' && roundOverRef.current !== null) {
-      roundOverRef.current = null
-      setRoundOver(null)
-      setRematchRequested(false)
-    }
-
-    if (roleRef.current === 'client') {
-      const predicted = predictedRef.current
-      const authoritative = snapshot.client
-      if (!predicted || snapshot.phase !== 'playing' || !authoritative.alive) {
-        predictedRef.current = cloneTank(authoritative)
-      } else {
-        const dx = authoritative.x - predicted.x
-        const dy = authoritative.y - predicted.y
-        const error = Math.hypot(dx, dy)
-        if (error > 36) {
-          predicted.x = authoritative.x
-          predicted.y = authoritative.y
-        } else if (error > 16) {
-          predicted.x += dx * 0.08
-          predicted.y += dy * 0.08
-        }
-        const angleError = Math.abs(angleDiff(predicted.bodyAngle, authoritative.bodyAngle))
-        if (angleError > 0.12) {
-          predicted.bodyAngle = interpolateAngle(
-            predicted.bodyAngle,
-            authoritative.bodyAngle,
-            0.2,
-          )
-        }
-        if (angleError > 1) {
-          predicted.bodyAngle = authoritative.bodyAngle
-        }
-        predicted.turretAngle = interpolateAngle(
-          predicted.turretAngle,
-          authoritative.turretAngle,
-          0.4,
-        )
-        predicted.hp = authoritative.hp
-        predicted.alive = authoritative.alive
-        predicted.cooldown = authoritative.cooldown
-        predicted.muzzle = Math.max(predicted.muzzle, authoritative.muzzle)
-        predicted.hitFlash = Math.max(predicted.hitFlash, authoritative.hitFlash)
-      }
-
-      const view = viewRef.current
-      view.tick = snapshot.tick
-      view.phase = snapshot.phase
-      view.countdown = snapshot.countdown
-      view.winner = snapshot.winner
-      view.wins = { ...snapshot.wins }
-      view.host.hp = snapshot.host.hp
-      view.host.alive = snapshot.host.alive
-      view.host.muzzle = Math.max(view.host.muzzle, snapshot.host.muzzle)
-      view.host.hitFlash = Math.max(view.host.hitFlash, snapshot.host.hitFlash)
-    }
+  const sampleControls = useCallback((): PlayerControls => {
+    const manager = inputManagerRef.current
+    if (!manager) return { ...EMPTY_CONTROLS, steerMode: steerModeRef.current }
+    return manager.samplePlayer(0, bindsRef.current, steerModeRef.current)
   }, [])
 
-  const handleMessage = useCallback(
-    (message: NetMessage) => {
-      if (message.t === 'input') {
-        if (roleRef.current !== 'host') return
-        if (message.seq <= remoteSeqRef.current) return
-        remoteSeqRef.current = message.seq
-        remoteInputRef.current = {
-          seq: message.seq,
-          up: message.up,
-          down: message.down,
-          left: message.left,
-          right: message.right,
-          fire: message.fire,
-          aimX: message.aimX,
-          aimY: message.aimY,
+  const makeInput = useCallback(
+    (controls: PlayerControls, seq: number, tank: TankState): PlayerInput => {
+      if (controls.aimTarget) {
+        lastAimRef.current = { x: controls.aimTarget.x, y: controls.aimTarget.y }
+        crosshairRef.current = { ...lastAimRef.current }
+      } else if (controls.aimAngle !== null) {
+        crosshairRef.current = null
+        lastAimRef.current = {
+          x: tank.x + Math.cos(controls.aimAngle) * 2000,
+          y: tank.y + Math.sin(controls.aimAngle) * 2000,
         }
+      } else {
+        crosshairRef.current = null
+        lastAimRef.current = {
+          x: tank.x + Math.cos(tank.turretAngle) * 2000,
+          y: tank.y + Math.sin(tank.turretAngle) * 2000,
+        }
+      }
+      const aim = lastAimRef.current
+      return {
+        seq,
+        moveX: clamp(controls.moveX, -1, 1),
+        moveY: clamp(controls.moveY, -1, 1),
+        fire: controls.fire,
+        aimX: clamp(aim.x, -10000, 10000),
+        aimY: clamp(aim.y, -10000, 10000),
+        steerMode: controls.steerMode,
+        turretTurn: clamp(controls.turretTurn, -1, 1),
+      }
+    },
+    [],
+  )
+
+  const noteLocalHp = useCallback((hp: number) => {
+    const previous = lastLocalHpRef.current
+    if (hp < previous - 0.01) {
+      shakeRef.current = Math.min(20, shakeRef.current + 6)
+      onSfxRef.current?.('hit')
+    }
+    lastLocalHpRef.current = hp
+  }, [])
+
+  const syncRoundOver = useCallback(
+    (
+      phase: MatchState['phase'],
+      winner: PlayerId | null,
+      wins: Record<PlayerId, number>,
+      matchWinner: PlayerId | null,
+    ) => {
+      const myId = roomRef.current?.myId ?? null
+      if ((phase === 'roundOver' || phase === 'matchOver') && winner) {
+        const key = `${phase}:${winner}:${matchWinner ?? ''}`
+        if (roundOverRef.current !== key) {
+          roundOverRef.current = key
+          setRoundOver({ winner, wins: { ...wins }, matchWinner })
+          onSfxRef.current?.(winner === myId ? 'win' : 'lose')
+        }
+      } else if (roundOverRef.current !== null) {
+        roundOverRef.current = null
+        setRoundOver(null)
+        setRematchRequested(false)
+      }
+    },
+    [],
+  )
+
+  const applyStart = useCallback(
+    (players: MatchPlayer[], wins?: Record<PlayerId, number>) => {
+      const initial = createInitialState(players, wins)
+      stateRef.current = initial
+      viewRef.current = createInitialState(players, wins)
+      resetRuntime()
+      const myId = roomRef.current?.myId
+      if (myId && initial.players[myId]) {
+        predictedRef.current = cloneTank(initial.players[myId].tank)
+        localRenderRef.current = cloneTank(initial.players[myId].tank)
+      }
+      setPlayersBoth(players)
+      setStartedBoth(true)
+    },
+    [resetRuntime, setPlayersBoth, setStartedBoth],
+  )
+
+  const startMatch = useCallback((): boolean => {
+    const current = roomRef.current
+    if (!current || !current.isHost || !enabledRef.current) return false
+    const players = current.players.map((player) => ({
+      id: player.id,
+      name: player.name,
+    }))
+    if (players.length < 2) return false
+    applyStart(players)
+    current.broadcast(createStartMessage(players))
+    const state = stateRef.current
+    if (state) current.broadcast(serializeSnapshotCompact(state, {}))
+    return true
+  }, [applyStart])
+
+  const endMatch = useCallback(() => {
+    const current = roomRef.current
+    if (current?.isHost && startedRef.current) {
+      current.broadcast({ t: 'lobby', v: PROTOCOL_VERSION })
+    }
+    stateRef.current = null
+    viewRef.current = null
+    setStartedBoth(false)
+    setPlayersBoth([])
+    resetRuntime()
+  }, [resetRuntime, setPlayersBoth, setStartedBoth])
+
+  const handleMessage = useCallback(
+    (from: PlayerId, raw: unknown) => {
+      const current = roomRef.current
+      if (!enabledRef.current || !current) return
+      const message = parseNetMessage(raw)
+      if (!message) return
+
+      if (message.t === 'start') {
+        if (current.isHost) return
+        applyStart(message.players, message.wins)
         return
       }
 
-      if (message.t === 'snap') {
-        if (roleRef.current !== 'client') return
-        applySnapshot(message)
+      if (message.t === 'lobby') {
+        if (current.isHost) return
+        endMatch()
         return
       }
 
       if (message.t === 'rematch') {
-        if (roleRef.current === 'host') setRematchRequested(true)
+        if (current.isHost) setRematchRequested(true)
         return
       }
 
-      if (message.t === 'ping') {
-        sendRef.current({ t: 'pong', v: PROTOCOL_VERSION, id: message.id })
+      if (message.t === 'input') {
+        if (!current.isHost) return
+        const state = stateRef.current
+        if (!state || !state.players[from]) return
+        const processed = processedSeqRef.current.get(from) ?? 0
+        if (message.seq <= processed) return
+        const queue = remoteQueuesRef.current.get(from) ?? []
+        const last = queue[queue.length - 1]
+        if (last && message.seq <= last.seq) return
+        queue.push({
+          seq: message.seq,
+          moveX: message.moveX,
+          moveY: message.moveY,
+          fire: message.fire,
+          aimX: message.aimX,
+          aimY: message.aimY,
+          steerMode: message.steerMode,
+          turretTurn: message.turretTurn,
+        })
+        if (queue.length > MAX_REMOTE_QUEUE) {
+          queue.splice(0, queue.length - MAX_REMOTE_QUEUE)
+        }
+        remoteQueuesRef.current.set(from, queue)
+        remoteLastAtRef.current.set(from, performance.now())
         return
       }
 
-      if (message.t === 'pong') {
-        const sentAt = pingSentRef.current.get(message.id)
-        if (sentAt === undefined) return
-        pingSentRef.current.delete(message.id)
-        rttRef.current = Math.max(0, performance.now() - sentAt)
+      if (message.t === 'snap') {
+        if (current.isHost || !startedRef.current) return
+        const now = performance.now()
+        pushSnapshot(bufferRef.current, message, now)
+        snapshotRef.current = message
+        lastSnapshotAtRef.current = now
+
+        const myId = current.myId
+        const localSlot = message.players.find((slot) => slot.id === myId)
+        if (!localSlot) return
+        const canMove = message.phase === 'playing'
+        const ack = message.ack[myId] ?? 0
+        const unacked = canMove
+          ? inputHistoryRef.current.filter((input) => input.seq > ack)
+          : []
+        const opponents = message.players
+          .filter((slot) => slot.id !== myId)
+          .map((slot) => slot.tank)
+        predictedRef.current = reconcileTank(
+          localSlot.tank,
+          opponents,
+          unacked,
+          canMove,
+        )
+        inputHistoryRef.current = unacked
+        noteLocalHp(localSlot.tank.hp)
+        syncRoundOver(
+          message.phase,
+          message.winner,
+          winsFromPlayers(message.players),
+          message.matchWinner,
+        )
+
+        if (!sameOrder(matchPlayersRef.current.map((p) => p.id), message.players.map((p) => p.id))) {
+          setPlayersBoth(
+            message.players.map((slot) => ({ id: slot.id, name: slot.name })),
+          )
+        }
       }
     },
-    [applySnapshot],
+    [applyStart, endMatch, noteLocalHp, setPlayersBoth, syncRoundOver],
   )
 
   const playAgain = useCallback(() => {
-    if (!enabledRef.current) return
-    if (roleRef.current === 'host') {
-      resetRound(stateRef.current)
+    const current = roomRef.current
+    if (!current || !enabledRef.current) return
+    if (current.isHost) {
+      const state = stateRef.current
+      if (!state) {
+        startMatch()
+        return
+      }
+      if (state.phase === 'matchOver') {
+        startMatch()
+        return
+      }
+      resetRound(state)
       roundOverRef.current = null
+      roundOverAtRef.current = null
       setRoundOver(null)
       setRematchRequested(false)
-      sendRef.current(serializeSnapshot(stateRef.current, remoteSeqRef.current))
-    } else if (roleRef.current === 'client') {
-      sendRef.current({ t: 'rematch', v: PROTOCOL_VERSION })
+      current.broadcast(serializeSnapshotCompact(state, {}))
+    } else {
+      current.sendTo(current.hostId, { t: 'rematch', v: PROTOCOL_VERSION })
       setRematchRequested(true)
     }
-  }, [])
+  }, [startMatch])
+
+  const handlePlayerLeft = useCallback(
+    (playerId: PlayerId) => {
+      const current = roomRef.current
+      if (!current?.isHost || !startedRef.current) return
+      const state = stateRef.current
+      if (!state) return
+      removePlayer(state, playerId)
+      if (state.order.length < 2) {
+        endMatch()
+        return
+      }
+      current.broadcast(serializeSnapshotCompact(state, {}))
+    },
+    [endMatch],
+  )
 
   useEffect(() => {
-    if (!enabled || !role) return
+    if (!enabled || !room) return
     const canvas = canvasRef.current
     if (!canvas) return
 
@@ -399,138 +463,342 @@ export function useOnlineMatch({ canvasRef, enabled, role, send }: Options) {
     let hostAccumulator = 0
     let predictionAccumulator = 0
     let lastSnapshotSent = 0
-    let lastInputSent = 0
-    let lastPingSent = 0
 
-    const sendPing = (now: number) => {
-      if (now - lastPingSent < 2000) return
-      lastPingSent = now
-      const id = Math.floor(now)
-      pingSentRef.current.set(id, now)
-      if (pingSentRef.current.size > 12) {
-        const oldest = pingSentRef.current.keys().next().value
-        if (typeof oldest === 'number') pingSentRef.current.delete(oldest)
+    const ackMap = (myId: PlayerId): Record<PlayerId, number> => {
+      const ack: Record<PlayerId, number> = { [myId]: Math.max(0, seqRef.current - 1) }
+      for (const [id, seq] of processedSeqRef.current) ack[id] = seq
+      return ack
+    }
+
+    const trackNetStats = (now: number) => {
+      const stats = room.stats
+      const tracker = netStatsRef.current
+      if (tracker.at === 0) {
+        tracker.at = now
+        tracker.bytesSent = stats.bytesSent
+        tracker.bytesReceived = stats.bytesReceived
+        return
       }
-      sendRef.current({ t: 'ping', v: PROTOCOL_VERSION, id })
+      const elapsed = now - tracker.at
+      if (elapsed < 1000) return
+      tracker.sentPerSec = Math.round(
+        ((stats.bytesSent - tracker.bytesSent) * 1000) / elapsed,
+      )
+      tracker.receivedPerSec = Math.round(
+        ((stats.bytesReceived - tracker.bytesReceived) * 1000) / elapsed,
+      )
+      tracker.bytesSent = stats.bytesSent
+      tracker.bytesReceived = stats.bytesReceived
+      tracker.at = now
+      if (import.meta.env.DEV) {
+        console.debug(
+          `[net] ${tracker.sentPerSec} B/s out · ${tracker.receivedPerSec} B/s in · ${
+            stats.rttMs ?? '?'
+          } ms RTT`,
+        )
+      }
     }
 
     const updateHost = (now: number, dt: number) => {
       const state = stateRef.current
+      if (!state || !startedRef.current) {
+        const placeholder = createInitialState(
+          matchPlayersRef.current.length > 0
+            ? matchPlayersRef.current
+            : [{ id: room.myId, name: 'You' }],
+        )
+        drawOnlineGame(canvas, placeholder, {
+          localId: room.myId,
+          rtt: null,
+          shake: shakeRef.current,
+          aim: crosshairRef.current,
+          waiting: true,
+          waitingText: 'WAITING FOR PLAYERS…',
+        })
+        return
+      }
+
+      if (state.order.length < 2) {
+        endMatch()
+        return
+      }
+
       hostAccumulator = Math.min(0.2, hostAccumulator + dt)
-      let steps = 0
-      while (hostAccumulator >= FIXED_STEP && steps < 8) {
-        const hostInput = inputFrom(inputRef.current, seqRef.current++)
-        stepMatch(state, hostInput, remoteInputRef.current, FIXED_STEP)
+      const controls = sampleControls()
+      const localTank = state.players[room.myId]?.tank ?? state.players[state.order[0]].tank
+
+      while (hostAccumulator >= FIXED_STEP) {
+        const localInput = makeInput(controls, seqRef.current++, localTank)
+        const inputs: Record<PlayerId, PlayerInput> = { [room.myId]: localInput }
+
+        for (const id of state.order) {
+          if (id === room.myId) continue
+          let input = remoteLastRef.current.get(id) ?? NEUTRAL_INPUT
+          const queue = remoteQueuesRef.current.get(id)
+          if (queue && queue.length > 0) {
+            const take = queue.length > 8 ? 2 : 1
+            for (let i = 0; i < take && queue.length > 0; i += 1) {
+              input = queue.shift() as PlayerInput
+              remoteLastRef.current.set(id, input)
+              processedSeqRef.current.set(id, input.seq)
+            }
+          } else if (now - (remoteLastAtRef.current.get(id) ?? 0) > REMOTE_TIMEOUT_MS) {
+            input = NEUTRAL_INPUT
+          }
+          inputs[id] = input
+        }
+
+        const previousMuzzle = state.players[room.myId]?.tank.muzzle ?? 0
+        stepMatch(state, inputs, FIXED_STEP)
+        const muzzle = state.players[room.myId]?.tank.muzzle ?? 0
+        if (muzzle > previousMuzzle + 0.001) onSfxRef.current?.('cannon')
         hostAccumulator -= FIXED_STEP
-        steps += 1
       }
 
-      if (state.phase === 'roundOver' && state.winner && roundOverRef.current !== state.winner) {
-        roundOverRef.current = state.winner
-        setRoundOver({ winner: state.winner, wins: { ...state.wins } })
+      syncRoundOver(
+        state.phase,
+        state.winner,
+        winsFromPlayers(
+          state.order
+            .map((id) => state.players[id])
+            .filter((slot): slot is NonNullable<typeof slot> => Boolean(slot)),
+        ),
+        state.matchWinner,
+      )
+      noteLocalHp(state.players[room.myId]?.tank.hp ?? MAX_HP)
+
+      if (state.phase === 'roundOver') {
+        if (roundOverAtRef.current === null) {
+          roundOverAtRef.current = now
+        } else if (now - roundOverAtRef.current >= ROUND_BREAK * 1000) {
+          resetRound(state)
+          roundOverAtRef.current = null
+          roundOverRef.current = null
+          setRoundOver(null)
+          setRematchRequested(false)
+          room.broadcast(serializeSnapshotCompact(state, ackMap(room.myId)))
+        }
+      } else {
+        roundOverAtRef.current = null
       }
 
-      if (now - lastSnapshotSent >= 50) {
+      if (now - lastSnapshotSent >= SNAPSHOT_MS) {
         lastSnapshotSent = now
-        sendRef.current(serializeSnapshot(state, remoteSeqRef.current))
+        room.broadcast(serializeSnapshotCompact(state, ackMap(room.myId)))
       }
 
       drawOnlineGame(canvas, state, {
-        localRole: role,
-        rtt: rttRef.current,
+        localId: room.myId,
+        rtt: null,
+        shake: shakeRef.current,
+        aim: crosshairRef.current,
       })
     }
 
     const updateClient = (now: number, dt: number) => {
-      const snapshot = snapshotRef.current
-      const view = viewRef.current
-
+      const latest = snapshotRef.current
+      const canMove = latest?.phase === 'playing'
+      const myId = room.myId
       predictionAccumulator = Math.min(0.2, predictionAccumulator + dt)
-      const predicted = predictedRef.current
-      const canMove = snapshot?.phase === 'playing'
-      while (predictionAccumulator >= FIXED_STEP && predicted) {
-        const input = inputFrom(inputRef.current, seqRef.current)
-        stepTank(predicted, input, FIXED_STEP, canMove)
-        if (canMove && input.fire && predicted.cooldown <= 0 && predicted.alive) {
-          predicted.cooldown = FIRE_COOLDOWN
-          predicted.muzzle = 0.08
+      const controls = sampleControls()
+
+      while (predictionAccumulator >= FIXED_STEP) {
+        const tank = predictedRef.current
+        if (tank && startedRef.current) {
+          const input = makeInput(controls, seqRef.current++, tank)
+          inputHistoryRef.current.push(input)
+          if (inputHistoryRef.current.length > MAX_INPUT_HISTORY) {
+            inputHistoryRef.current.shift()
+          }
+          room.sendTo(room.hostId, { ...input, t: 'input', v: PROTOCOL_VERSION })
+
+          const previousMuzzle = tank.muzzle
+          stepTank(tank, input, FIXED_STEP, canMove, true)
+          if (latest) {
+            for (const slot of latest.players) {
+              if (slot.id === myId) continue
+              const ghost = { ...slot.tank }
+              separateTanks(tank, ghost)
+            }
+            resolveTankWalls(tank)
+          }
+          if (tank.muzzle > previousMuzzle + 0.001) onSfxRef.current?.('cannon')
         }
         predictionAccumulator -= FIXED_STEP
       }
 
-      if (snapshot) {
-        const target = snapshot.host
-        const hostView = view.host
-        const dx = target.x - hostView.x
-        const dy = target.y - hostView.y
-        if (Math.hypot(dx, dy) > 90) {
-          hostView.x = target.x
-          hostView.y = target.y
-          hostView.bodyAngle = target.bodyAngle
-          hostView.turretAngle = target.turretAngle
-        } else {
-          const factor = 1 - Math.exp(-15 * dt)
-          hostView.x += dx * factor
-          hostView.y += dy * factor
-          hostView.bodyAngle = interpolateAngle(hostView.bodyAngle, target.bodyAngle, factor)
-          hostView.turretAngle = interpolateAngle(
-            hostView.turretAngle,
-            target.turretAngle,
-            factor,
-          )
+      const view = viewRef.current
+      const sampled = sampleSnapshots(bufferRef.current, now)
+
+      if (view && latest) {
+        const order = latest.players.map((slot) => slot.id)
+        if (!sameOrder(view.order, order)) view.order = order
+        for (const slot of latest.players) {
+          const target = view.players[slot.id]
+          if (target) {
+            target.name = slot.name
+            target.color = slot.color
+            target.wins = slot.wins
+          } else {
+            view.players[slot.id] = {
+              ...slot,
+              tank: { ...slot.tank },
+            }
+          }
         }
-        hostView.hp = target.hp
-        hostView.alive = target.alive
-        hostView.muzzle = Math.max(0, hostView.muzzle - dt)
-        hostView.hitFlash = Math.max(0, hostView.hitFlash - dt)
-
-        const elapsed = Math.min(0.14, (now - snapshotAtRef.current) / 1000)
-        view.bullets = snapshot.bullets.map((bullet) => {
-          const advanced = Math.max(0, bullet.life - elapsed)
-          return {
-            ...bullet,
-            x: bullet.x + bullet.vx * elapsed,
-            y: bullet.y + bullet.vy * elapsed,
-            life: Math.min(BULLET_LIFETIME, advanced),
-          } satisfies BulletState
-        })
-        view.phase = snapshot.phase
-        view.countdown = Math.max(0, snapshot.countdown - elapsed)
-        view.winner = snapshot.winner
-        view.wins = { ...snapshot.wins }
+        for (const id of Object.keys(view.players)) {
+          if (!order.includes(id)) delete view.players[id]
+        }
       }
 
-      if (predicted) view.client = cloneTank(predicted)
-
-      if (now - lastInputSent >= 33) {
-        lastInputSent = now
-        const input = inputFrom(inputRef.current, seqRef.current++)
-        sendRef.current({ ...input, t: 'input', v: PROTOCOL_VERSION })
+      if (view && sampled) {
+        for (const id of view.order) {
+          const tank = sampled.players[id]
+          if (tank) view.players[id].tank = tank
+        }
+        view.bullets = sampled.bullets
+        for (const slot of latest?.players ?? []) {
+          if (slot.id === myId) continue
+          const muzzle = sampled.players[slot.id]?.muzzle ?? 0
+          const previous = lastRemoteMuzzlesRef.current.get(slot.id) ?? 0
+          if (muzzle > previous + 0.001) onSfxRef.current?.('cannon')
+          lastRemoteMuzzlesRef.current.set(slot.id, muzzle)
+        }
       }
 
-      drawOnlineGame(canvas, view, {
-        localRole: role,
-        rtt: rttRef.current,
+      const predicted = predictedRef.current
+      if (predicted) {
+        const render = localRenderRef.current
+        const teleport =
+          !render ||
+          !predicted.alive ||
+          Math.hypot(predicted.x - render.x, predicted.y - render.y) > 120
+        if (teleport) {
+          localRenderRef.current = cloneTank(predicted)
+        } else if (render) {
+          // Ease the rendered tank toward the reconciled prediction so a
+          // correction is a short slide instead of a visible snap.
+          const alpha = 1 - Math.exp(-Math.max(0, dt) * 22)
+          render.x += (predicted.x - render.x) * alpha
+          render.y += (predicted.y - render.y) * alpha
+          render.vx = predicted.vx
+          render.vy = predicted.vy
+          render.hullAngle += angleDiff(render.hullAngle, predicted.hullAngle) * alpha
+          render.turretAngle +=
+            angleDiff(render.turretAngle, predicted.turretAngle) * alpha
+          render.hp = predicted.hp
+          render.alive = predicted.alive
+          render.cooldown = predicted.cooldown
+          render.muzzle = predicted.muzzle
+          render.hitFlash = predicted.hitFlash
+        }
+      }
+      if (view && localRenderRef.current) {
+        const local = view.players[myId]
+        if (local) local.tank = localRenderRef.current
+      }
+      if (view && latest) {
+        view.tick = latest.tick
+        view.phase = latest.phase
+        view.countdown = Math.max(
+          0,
+          latest.countdown - (now - lastSnapshotAtRef.current) / 1000,
+        )
+        view.winner = latest.winner
+        view.matchWinner = latest.matchWinner
+        for (const slot of latest.players) {
+          const target = view.players[slot.id]
+          if (target) target.wins = slot.wins
+        }
+        noteLocalHp(predicted?.hp ?? latest.players.find((slot) => slot.id === myId)?.tank.hp ?? MAX_HP)
+      }
+
+      if (view) {
+        for (const slot of Object.values(view.players)) {
+          slot.tank.muzzle = Math.max(0, slot.tank.muzzle - dt)
+          slot.tank.hitFlash = Math.max(0, slot.tank.hitFlash - dt)
+        }
+      }
+
+      const renderState =
+        view ??
+        createInitialState(
+          matchPlayersRef.current.length > 0
+            ? matchPlayersRef.current
+            : [{ id: myId, name: 'You' }],
+        )
+
+      drawOnlineGame(canvas, renderState, {
+        localId: myId,
+        rtt: null,
+        shake: shakeRef.current,
+        aim: crosshairRef.current,
+        waiting: !startedRef.current || !latest,
+        waitingText: !startedRef.current
+          ? 'WAITING FOR HOST TO START…'
+          : latest
+            ? 'WAITING FOR HOST…'
+            : 'CONNECTING…',
       })
     }
 
     const frame = (now: number) => {
       const dt = Math.min(0.1, Math.max(0, (now - previous) / 1000))
       previous = now
-      sendPing(now)
-      if (role === 'host') updateHost(now, dt)
+
+      const rect = canvas.getBoundingClientRect()
+      if (rect.width > 0 && rect.height > 0) {
+        inputManagerRef.current?.setView(
+          fitView(ARENA_WIDTH, ARENA_HEIGHT, rect.width, rect.height),
+        )
+      }
+
+      if (room.isHost) updateHost(now, dt)
       else updateClient(now, dt)
+
+      trackNetStats(now)
+      shakeRef.current = Math.max(0, shakeRef.current - dt * 24)
+
+      const phaseState = room.isHost ? stateRef.current : viewRef.current
+      if (phaseState?.phase === 'countdown') {
+        const number = Math.max(1, Math.ceil(phaseState.countdown))
+        if (number !== lastCountdownRef.current) {
+          lastCountdownRef.current = number
+          onSfxRef.current?.('ui')
+        }
+      } else {
+        lastCountdownRef.current = -1
+      }
+
+      inputManagerRef.current?.endFrame(now)
       raf = requestAnimationFrame(frame)
     }
 
     raf = requestAnimationFrame(frame)
     return () => cancelAnimationFrame(raf)
-  }, [applySnapshot, canvasRef, enabled, role])
+  }, [
+    canvasRef,
+    enabled,
+    endMatch,
+    makeInput,
+    noteLocalHp,
+    room,
+    sampleControls,
+    started,
+    syncRoundOver,
+  ])
 
   return {
     roundOver,
     rematchRequested,
-    handleMessage,
+    started,
+    matchPlayers,
+    startMatch,
     playAgain,
+    endMatch,
+    handleMessage,
+    handlePlayerLeft,
+    getInput: () => inputManagerRef.current,
+    getNetStats: () => netStatsRef.current,
   }
 }

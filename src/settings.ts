@@ -1,6 +1,6 @@
 import type { KeyBinds } from './engine/input'
 import { DEFAULT_BINDS } from './engine/input'
-import type { BoosterId, Difficulty, SkinId, WeaponId } from './engine/types'
+import type { BoosterId, Difficulty, SkinId, SteerMode, WeaponId } from './engine/types'
 import { CORE_WEAPONS, isWeaponId } from './data/weapons'
 import { MAX_EQUIPPED_BOOSTERS, isBoosterId } from './data/boosters'
 import { DEFAULT_SKIN, isSkinId } from './data/skins'
@@ -15,6 +15,7 @@ export interface Settings {
   shake: boolean
   palette: PaletteSetting
   touch: TouchSetting
+  steerMode: SteerMode
   binds: KeyBinds
 }
 
@@ -25,6 +26,7 @@ export const DEFAULT_SETTINGS: Settings = {
   shake: true,
   palette: 'default',
   touch: 'auto',
+  steerMode: 'assisted',
   binds: { ...DEFAULT_BINDS },
 }
 
@@ -39,6 +41,7 @@ export function loadSettings(): Settings {
     return {
       ...DEFAULT_SETTINGS,
       ...parsed,
+      steerMode: parsed.steerMode === 'tank' ? 'tank' : 'assisted',
       binds: { ...DEFAULT_SETTINGS.binds, ...(parsed.binds ?? {}) },
     }
   } catch {

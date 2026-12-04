@@ -4,6 +4,7 @@ import { BIND_LABELS } from '../engine/input'
 import type { Settings } from '../settings'
 import { DEFAULT_SETTINGS } from '../settings'
 import type { PaletteSetting, TouchSetting } from '../settings'
+import type { SteerMode } from '../engine/types'
 
 interface Props {
   settings: Settings
@@ -129,6 +130,29 @@ export function SettingsScreen({ settings, onChange, onBack }: Props) {
                   </button>
                 ))}
               </div>
+            </div>
+            <div className="toggle" style={{ display: 'block' }}>
+              <span style={{ display: 'block', marginBottom: 8 }}>Drive mode</span>
+              <div className="seg">
+                {(
+                  [
+                    ['assisted', 'Assisted'],
+                    ['tank', 'Classic tank'],
+                  ] as Array<[SteerMode, string]>
+                ).map(([value, label]) => (
+                  <button
+                    key={value}
+                    className={settings.steerMode === value ? 'active' : ''}
+                    onClick={() => set('steerMode', value)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <p style={{ color: 'var(--muted)', fontSize: 11.5, lineHeight: 1.55, marginTop: 8 }}>
+                Assisted steers toward the stick and reverses when you pull back. Classic uses
+                W/S as throttle and A/D to turn the hull.
+              </p>
             </div>
           </div>
         </div>

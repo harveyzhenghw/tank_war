@@ -1,11 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import type { NetMessage } from '../online/protocol'
-import { usePeerRoom, formatRoomCode } from '../online/usePeerRoom'
+import { formatRoomCode, normalizeRoomCode } from '../net'
+import type { PlayerId, PlayerInfo, RoomPhase } from '../net'
+import { useNetRoom } from '../online/useNetRoom'
 import { useOnlineMatch } from '../online/useOnlineMatch'
+import { AudioEngine } from '../audio/synth'
+import type { SfxName } from '../engine/types'
+import { prefersTouch } from '../settings'
+import type { Settings } from '../settings'
+import { TouchControls } from './TouchControls'
 
 interface Props {
   onBack: () => void
+  settings: Settings
 }
 
 function secureContextWarning(): string | null {
@@ -41,30 +48,92 @@ async function copyText(value: string): Promise<boolean> {
   }
 }
 
-export function OnlineVersusScreen({ onBack }: Props) {
+export function OnlineVersusScreen({ onBack, settings }: Props) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
-  const matchMessageRef = useRef<(message: NetMessage) => void>(() => {})
-  const [joinCode, setJoinCode] = useState('')
-  const [copied, setCopied] = useState(false)
-  const [leaveConfirm, setLeaveConfirm] = useState(false)
-  const [leaveTarget, setLeaveTarget] = useState<'lobby' | 'menu'>('lobby')
+  const matchMessageRef = useRef<(from: PlayerId, data: unknown) => void>(() => {})
+  const matchApiRef = useRef<ReturnType<typeof useOnlineMatch> | null>(null)
+  const joinRoomRef = useRef<(code: string) => void>(() => {})
+  const audioRef = useRef<AudioEngine | null>(null)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const copyTimerRef = useRef<number | null>(null)
 
-  const onRoomMessage = useCallback((message: NetMessage) => {
-    matchMessageRef.current(message)
+  // Read an invite link once. The code is kept in state so React StrictMode's
+  // double effect run still joins exactly once.
+  const [inviteCode] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null
+    const raw = new URLSearchParams(window.location.search).get('room')
+    if (!raw) return null
+    const normalized = normalizeRoomCode(raw)
+    if (normalized.length < 4) return null
+    window.history.replaceState(null, '', window.location.pathname)
+    return normalized
+  })
+
+  const [joinCode, setJoinCode] = useState('')
+  const [copied, setCopied] = useState<'code' | 'link' | null>(null)
+  const [leaveConfirm, setLeaveConfirm] = useState(false)
+  const [leaveTarget, setLeaveTarget] = useState<'lobby' | 'menu'>('lobby')
+  const [dropped, setDropped] = useState<PlayerInfo[]>([])
+
+  const onRoomMessage = useCallback((from: PlayerId, data: unknown) => {
+    matchMessageRef.current(from, data)
   }, [])
 
-  const room = usePeerRoom({ onMessage: onRoomMessage })
-  const connected = room.status === 'connected'
+  const onPlayerLeave = useCallback((player: PlayerInfo) => {
+    setDropped((list) => list.filter((item) => item.id !== player.id))
+    matchApiRef.current?.handlePlayerLeft(player.id)
+  }, [])
+
+  const onPlayerDrop = useCallback((player: PlayerInfo) => {
+    setDropped((list) =>
+      list.some((item) => item.id === player.id) ? list : [...list, player],
+    )
+  }, [])
+
+  const onPlayerRejoin = useCallback((player: PlayerInfo) => {
+    setDropped((list) => list.filter((item) => item.id !== player.id))
+  }, [])
+
+  const room = useNetRoom({
+    onMessage: onRoomMessage,
+    onLeave: onPlayerLeave,
+    onDrop: onPlayerDrop,
+    onRejoin: onPlayerRejoin,
+  })
+  joinRoomRef.current = room.join
+
+  const inRoom = room.phase === 'connected' || room.phase === 'reconnecting'
+
+  const playSfx = useCallback((name: SfxName) => {
+    audioRef.current?.play(name)
+  }, [])
+
+  const openLeaveConfirm = useCallback(() => {
+    setLeaveTarget('lobby')
+    setLeaveConfirm(true)
+  }, [])
+
   const match = useOnlineMatch({
     canvasRef,
-    enabled: connected,
-    role: room.role,
-    send: room.send,
+    enabled: inRoom,
+    room: room.room,
+    binds: settings.binds,
+    steerMode: settings.steerMode,
+    onSfx: playSfx,
+    onPause: openLeaveConfirm,
   })
   matchMessageRef.current = match.handleMessage
+  matchApiRef.current = match
 
   const warning = secureContextWarning()
+  const touchEnabled =
+    settings.touch === 'on' || (settings.touch === 'auto' && prefersTouch())
+  const inviteUrl = room.code
+    ? `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(
+        formatRoomCode(room.code),
+      )}`
+    : ''
 
   useEffect(() => {
     return () => {
@@ -73,26 +142,54 @@ export function OnlineVersusScreen({ onBack }: Props) {
   }, [])
 
   useEffect(() => {
-    if (!connected) {
-      setLeaveConfirm(false)
-      return
+    if (!inRoom) return
+    const audio = new AudioEngine({
+      master: settingsRef.current.master,
+      sfx: settingsRef.current.sfx,
+      music: settingsRef.current.music,
+    })
+    audioRef.current = audio
+    audio.ensure()
+    const resume = () => audio.ensure()
+    window.addEventListener('pointerdown', resume)
+    return () => {
+      window.removeEventListener('pointerdown', resume)
+      audio.destroy()
+      if (audioRef.current === audio) audioRef.current = null
     }
-    const onKey = (event: KeyboardEvent) => {
-      if (event.code !== 'Escape') return
-      event.preventDefault()
-      setLeaveTarget('lobby')
-      setLeaveConfirm(true)
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [connected])
+  }, [inRoom])
+
+  useEffect(() => {
+    audioRef.current?.setVolumes({
+      master: settings.master,
+      sfx: settings.sfx,
+      music: settings.music,
+    })
+  }, [settings])
+
+  // A shared invite link opens the join screen with the code already filled in
+  // and joins on the next tick, after StrictMode has settled its effects.
+  useEffect(() => {
+    if (!inviteCode) return
+    setJoinCode(inviteCode)
+    const timer = window.setTimeout(() => joinRoomRef.current(inviteCode), 0)
+    return () => window.clearTimeout(timer)
+  }, [inviteCode])
+
+  const markCopied = (kind: 'code' | 'link', ok: boolean) => {
+    setCopied(ok ? kind : null)
+    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+    copyTimerRef.current = window.setTimeout(() => setCopied(null), 1800)
+  }
 
   const copyRoomCode = async () => {
-    if (!room.roomCode) return
-    const ok = await copyText(room.roomCode)
-    setCopied(ok)
-    if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
-    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    if (!room.code) return
+    markCopied('code', await copyText(formatRoomCode(room.code)))
+  }
+
+  const copyInviteLink = async () => {
+    if (!inviteUrl) return
+    markCopied('link', await copyText(inviteUrl))
   }
 
   const submitJoin = (event: FormEvent) => {
@@ -100,14 +197,15 @@ export function OnlineVersusScreen({ onBack }: Props) {
     room.join(joinCode)
   }
 
-  const leaveMatch = (target: 'lobby' | 'menu' = leaveTarget) => {
+  const leaveRoom = (target: 'lobby' | 'menu' = leaveTarget) => {
     setLeaveConfirm(false)
+    setDropped([])
     room.leave()
     if (target === 'menu') onBack()
   }
 
   const exitToMenu = () => {
-    if (connected) {
+    if (inRoom) {
       setLeaveTarget('menu')
       setLeaveConfirm(true)
       return
@@ -116,7 +214,16 @@ export function OnlineVersusScreen({ onBack }: Props) {
     onBack()
   }
 
-  const playAgain = () => match.playAgain()
+  const roundInfo = match.roundOver
+  const matchOver = roundInfo?.matchWinner != null
+  const decidingWinner = roundInfo
+    ? (matchOver ? roundInfo.matchWinner : roundInfo.winner)
+    : null
+  const localWon = decidingWinner === room.myId
+  const names = new Map<PlayerId, string>()
+  for (const player of match.matchPlayers) names.set(player.id, player.name)
+  const nameFor = (id: PlayerId | null): string =>
+    (id && names.get(id)) || 'A player'
 
   return (
     <div className="screen online-screen">
@@ -124,30 +231,34 @@ export function OnlineVersusScreen({ onBack }: Props) {
         <button className="btn btn-ghost btn-sm" onClick={exitToMenu}>
           ← Menu
         </button>
-        <h2>Online Duel</h2>
+        <h2>Online Battle</h2>
         <span className="spacer" />
-        {connected && (
+        {inRoom && (
           <span className="online-pill">
             <i />
-            Connected · {room.role === 'host' ? 'Host' : 'Guest'}
+            {room.phase === 'reconnecting'
+              ? 'Reconnecting'
+              : `${room.players.length}/4 · ${room.isHost ? 'Host' : 'Guest'}`}
           </span>
         )}
       </div>
 
       {warning && <div className="online-warning">{warning}</div>}
 
-      {!connected && (
+      {!inRoom && (
         <OnlineLobby
-          status={room.status}
-          role={room.role}
-          roomCode={room.roomCode}
+          phase={room.phase}
+          isHost={room.isHost}
+          roomCode={room.code}
+          inviteUrl={inviteUrl}
           error={room.error}
           joinCode={joinCode}
           copied={copied}
           onJoinCode={setJoinCode}
           onHost={room.host}
           onJoin={submitJoin}
-          onCopy={copyRoomCode}
+          onCopyCode={copyRoomCode}
+          onCopyLink={copyInviteLink}
           onCancel={room.leave}
           onMenu={() => {
             room.leave()
@@ -156,7 +267,25 @@ export function OnlineVersusScreen({ onBack }: Props) {
         />
       )}
 
-      {connected && (
+      {inRoom && !match.started && (
+        <ConnectedLobby
+          code={room.code}
+          inviteUrl={inviteUrl}
+          players={room.players}
+          dropped={dropped}
+          myId={room.myId}
+          isHost={room.isHost}
+          copied={copied}
+          reconnecting={room.phase === 'reconnecting'}
+          onCopyCode={copyRoomCode}
+          onCopyLink={copyInviteLink}
+          onStart={match.startMatch}
+          onLeave={() => leaveRoom('lobby')}
+          onMenu={() => leaveRoom('menu')}
+        />
+      )}
+
+      {inRoom && match.started && (
         <div className="online-game-wrap">
           <div className="online-game-frame">
             <canvas
@@ -165,56 +294,76 @@ export function OnlineVersusScreen({ onBack }: Props) {
               width={800}
               height={600}
               tabIndex={0}
-              aria-label="Online tank duel arena"
+              aria-label="Online tank arena"
             />
 
-            {match.roundOver && (
+            {touchEnabled && <TouchControls getInput={match.getInput} actions={false} />}
+
+            {room.phase === 'reconnecting' ? (
+              <div className="online-banner">Reconnecting to the host…</div>
+            ) : (
+              dropped.length > 0 && (
+                <div className="online-banner">
+                  {dropped.map((player) => player.name).join(', ')} reconnecting…
+                </div>
+              )
+            )}
+
+            {roundInfo && (
               <div className="overlay">
                 <div className="modal">
-                  <h1
-                    className={
-                      match.roundOver.winner === room.role ? 'victory' : 'defeat'
-                    }
-                  >
-                    {match.roundOver.winner === room.role ? 'Round Won' : 'Round Lost'}
+                  <h1 className={localWon ? 'victory' : 'defeat'}>
+                    {matchOver
+                      ? localWon
+                        ? 'Match Won'
+                        : 'Match Lost'
+                      : localWon
+                        ? 'Round Won'
+                        : 'Round Lost'}
                   </h1>
                   <p className="sub">
-                    {match.roundOver.winner === 'host' ? 'Host' : 'Guest'} wins the round.
-                    First to four hits takes it — positions and health reset for the next
-                    round.
+                    {matchOver
+                      ? `${nameFor(roundInfo.matchWinner)} wins the match. First to three round wins.`
+                      : `${nameFor(roundInfo.winner)} wins the round. The next round starts automatically.`}
                   </p>
-                  <div className="result-stats">
-                    <div className="result-stat">
-                      <small>Host</small>
-                      <strong>{match.roundOver.wins.host}</strong>
-                    </div>
-                    <div className="result-stat">
-                      <small>Guest</small>
-                      <strong>{match.roundOver.wins.client}</strong>
-                    </div>
+                  <div className="result-stats online-scoreboard">
+                    {match.matchPlayers.map((player) => (
+                      <div className="result-stat" key={player.id}>
+                        <small>{player.name}</small>
+                        <strong>{roundInfo.wins[player.id] ?? 0}</strong>
+                      </div>
+                    ))}
                   </div>
-                  {room.role === 'host' && match.rematchRequested && (
+                  {matchOver && room.isHost && match.rematchRequested && (
                     <p className="online-rematch-note">
-                      Your opponent has requested a rematch.
+                      A player has requested a rematch.
                     </p>
                   )}
-                  {room.role === 'client' && match.rematchRequested && (
+                  {matchOver && !room.isHost && match.rematchRequested && (
                     <p className="online-rematch-note">
                       Rematch requested. Waiting for the host…
                     </p>
                   )}
                   <div className="modal-actions">
-                    <button
-                      className="btn btn-primary"
-                      onClick={playAgain}
-                      disabled={room.role === 'client' && match.rematchRequested}
-                    >
-                      {room.role === 'host'
-                        ? 'Play Again'
-                        : match.rematchRequested
-                          ? 'Rematch Requested'
-                          : 'Request Rematch'}
-                    </button>
+                    {matchOver ? (
+                      <button
+                        className="btn btn-primary"
+                        onClick={match.playAgain}
+                        disabled={!room.isHost && match.rematchRequested}
+                      >
+                        {room.isHost
+                          ? 'Rematch'
+                          : match.rematchRequested
+                            ? 'Rematch Requested'
+                            : 'Request Rematch'}
+                      </button>
+                    ) : room.isHost ? (
+                      <button className="btn btn-primary" onClick={match.playAgain}>
+                        Start Next Round
+                      </button>
+                    ) : (
+                      <span className="online-rematch-note">Next round starting…</span>
+                    )}
                     <button
                       className="btn btn-ghost"
                       onClick={() => {
@@ -222,7 +371,7 @@ export function OnlineVersusScreen({ onBack }: Props) {
                         setLeaveConfirm(true)
                       }}
                     >
-                      Leave Match
+                      Leave Room
                     </button>
                   </div>
                 </div>
@@ -232,16 +381,16 @@ export function OnlineVersusScreen({ onBack }: Props) {
             {leaveConfirm && (
               <div className="overlay">
                 <div className="modal">
-                  <h1>Leave Match?</h1>
+                  <h1>Leave Room?</h1>
                   <p className="sub">
-                    The connection will close and this round will be abandoned.
+                    The connection will close for you and this round will be abandoned.
                   </p>
                   <div className="modal-actions">
                     <button className="btn" onClick={() => setLeaveConfirm(false)}>
                       Keep Playing
                     </button>
-                    <button className="btn btn-danger" onClick={() => leaveMatch()}>
-                      {leaveTarget === 'menu' ? 'Leave to Menu' : 'Leave Match'}
+                    <button className="btn btn-danger" onClick={() => leaveRoom()}>
+                      {leaveTarget === 'menu' ? 'Leave to Menu' : 'Leave Room'}
                     </button>
                   </div>
                 </div>
@@ -251,10 +400,12 @@ export function OnlineVersusScreen({ onBack }: Props) {
 
           <div className="online-game-footer">
             <span>
-              <kbd>W</kbd> <kbd>S</kbd> drive · <kbd>A</kbd> <kbd>D</kbd> turn · mouse aim
-              · left click fire
+              <kbd>WASD</kbd> / left stick drive · mouse / right stick aim · click /{' '}
+              <kbd>Space</kbd> fire
             </span>
-            <span className="online-footer-hint">Esc to leave</span>
+            <span className="online-footer-hint">
+              {touchEnabled ? 'Touch controls active' : 'Esc to leave'}
+            </span>
           </div>
         </div>
       )}
@@ -263,50 +414,55 @@ export function OnlineVersusScreen({ onBack }: Props) {
 }
 
 interface LobbyProps {
-  status: ReturnType<typeof usePeerRoom>['status']
-  role: ReturnType<typeof usePeerRoom>['role']
+  phase: RoomPhase
+  isHost: boolean
   roomCode: string | null
+  inviteUrl: string
   error: string | null
   joinCode: string
-  copied: boolean
+  copied: 'code' | 'link' | null
   onJoinCode: (value: string) => void
   onHost: () => void
   onJoin: (event: FormEvent) => void
-  onCopy: () => void
+  onCopyCode: () => void
+  onCopyLink: () => void
   onCancel: () => void
   onMenu: () => void
 }
 
 function OnlineLobby({
-  status,
-  role,
+  phase,
+  isHost,
   roomCode,
+  inviteUrl,
   error,
   joinCode,
   copied,
   onJoinCode,
   onHost,
   onJoin,
-  onCopy,
+  onCopyCode,
+  onCopyLink,
   onCancel,
   onMenu,
 }: LobbyProps) {
-  if (status === 'idle') {
+  if (phase === 'idle') {
     return (
       <div className="online-lobby">
         <div className="two-col">
           <section className="panel online-panel">
             <div className="panel-title">Create a room</div>
-            <h3 className="online-heading">Host the duel</h3>
+            <h3 className="online-heading">Host a battle</h3>
             <p className="online-copy">
-              Generate a short room code, send it to your opponent, and wait for them to
-              join. Your browser becomes the match authority — no game server is involved.
+              Generate a short room code and send the invite link to up to three
+              friends. Your browser becomes the match authority — no game server is
+              involved.
             </p>
             <button className="btn btn-primary btn-lg" onClick={onHost}>
               Create Room (Host)
             </button>
             <p className="online-small">
-              Both players need this page open. WebRTC works best on home or mobile
+              Everyone needs this page open. WebRTC works best on home or mobile
               networks.
             </p>
           </section>
@@ -323,7 +479,7 @@ function OnlineLobby({
                 className="online-code-input"
                 value={joinCode}
                 onChange={(event) => onJoinCode(event.target.value.toUpperCase())}
-                placeholder="TW-XXXX-XXXX"
+                placeholder="AB7K"
                 autoComplete="off"
                 autoCapitalize="characters"
                 spellCheck={false}
@@ -334,8 +490,8 @@ function OnlineLobby({
               </button>
             </form>
             <p className="online-copy">
-              Paste the code from the host. Codes are case-insensitive and can be pasted
-              with or without separators.
+              Paste the code from the host, or open their invite link. Codes are
+              case-insensitive and can be pasted with or without separators.
             </p>
           </section>
         </div>
@@ -344,75 +500,39 @@ function OnlineLobby({
 
         <div className="online-rules">
           <div>
-            <strong>100 HP</strong>
-            <span>25 damage per hit — four hits wins the round.</span>
+            <strong>2–4 players</strong>
+            <span>Last tank standing wins the round. First to three round wins takes the match.</span>
           </div>
           <div>
             <strong>Host authoritative</strong>
-            <span>The host resolves hits, health and round wins for both players.</span>
+            <span>The host resolves hits, health and round wins for every player.</span>
           </div>
           <div>
-            <strong>Rematch</strong>
-            <span>Round wins stay on the board; positions and health reset.</span>
+            <strong>Late joiners</strong>
+            <span>A player who joins mid-match waits in the lobby for the next match.</span>
           </div>
         </div>
       </div>
     )
   }
 
-  if (status === 'hosting' || status === 'waiting') {
+  if (phase === 'connecting') {
     return (
       <div className="online-lobby">
         <section className="panel online-wait-panel">
-          <div className="panel-title">
-            {status === 'hosting' ? 'Opening room' : 'Waiting for opponent'}
-          </div>
-          <div className="online-wait-icon" aria-hidden="true">
-            {status === 'hosting' ? '…' : '⌁'}
-          </div>
+          <div className="panel-title">{isHost ? 'Opening room' : 'Connecting'}</div>
+          <div className="online-spinner" aria-label="Connecting" />
           <h3 className="online-heading">
-            {status === 'hosting' ? 'Preparing the arena' : 'Share this room code'}
+            {isHost
+              ? 'Preparing the arena'
+              : roomCode
+                ? `Joining ${formatRoomCode(roomCode)}`
+                : 'Connecting'}
           </h3>
-          {roomCode ? (
-            <>
-              <div className="online-code-box">
-                <strong>{formatRoomCode(roomCode)}</strong>
-                <button className="btn btn-sm" onClick={onCopy}>
-                  {copied ? 'Copied' : 'Copy Code'}
-                </button>
-              </div>
-              <p className="online-copy online-centred">
-                Send this code to your opponent. Keep this window open — you are the host.
-              </p>
-            </>
-          ) : (
-            <div className="online-spinner" aria-label="Creating room" />
-          )}
-
-          {error && <div className="online-error">{error}</div>}
-
-          <div className="modal-actions">
-            <button className="btn btn-ghost" onClick={onCancel}>
-              Cancel Room
-            </button>
-            <button className="btn btn-ghost" onClick={onMenu}>
-              Main Menu
-            </button>
-          </div>
-        </section>
-      </div>
-    )
-  }
-
-  if (status === 'joining') {
-    return (
-      <div className="online-lobby">
-        <section className="panel online-wait-panel">
-          <div className="panel-title">Connecting</div>
-          <div className="online-spinner" aria-label="Connecting to room" />
-          <h3 className="online-heading">Joining {formatRoomCode(roomCode)}</h3>
           <p className="online-copy online-centred">
-            Waiting for the host to answer. This usually takes a few seconds.
+            {isHost
+              ? 'Reserving a room code and opening a signaling channel.'
+              : 'Waiting for the host to answer. This usually takes a few seconds.'}
           </p>
           {error && <div className="online-error">{error}</div>}
           <button className="btn btn-ghost" onClick={onCancel}>
@@ -426,9 +546,11 @@ function OnlineLobby({
   return (
     <div className="online-lobby">
       <section className="panel online-wait-panel">
-        <div className="panel-title">{status === 'disconnected' ? 'Disconnected' : 'Room error'}</div>
+        <div className="panel-title">
+          {phase === 'closed' ? 'Room closed' : 'Room error'}
+        </div>
         <h3 className="online-heading">
-          {status === 'disconnected' ? 'The connection ended' : 'The room could not start'}
+          {phase === 'closed' ? 'The connection ended' : 'The room could not start'}
         </h3>
         <p className="online-copy online-centred">
           {error ?? 'The connection was closed.'}
@@ -441,7 +563,130 @@ function OnlineLobby({
             Main Menu
           </button>
         </div>
-        {role === 'host' && <p className="online-small">Your room is closed.</p>}
+        {isHost && <p className="online-small">Your room is closed.</p>}
+      </section>
+    </div>
+  )
+}
+
+interface ConnectedLobbyProps {
+  code: string | null
+  inviteUrl: string
+  players: readonly PlayerInfo[]
+  dropped: readonly PlayerInfo[]
+  myId: PlayerId
+  isHost: boolean
+  copied: 'code' | 'link' | null
+  reconnecting: boolean
+  onCopyCode: () => void
+  onCopyLink: () => void
+  onStart: () => boolean
+  onLeave: () => void
+  onMenu: () => void
+}
+
+function ConnectedLobby({
+  code,
+  inviteUrl,
+  players,
+  dropped,
+  myId,
+  isHost,
+  copied,
+  reconnecting,
+  onCopyCode,
+  onCopyLink,
+  onStart,
+  onLeave,
+  onMenu,
+}: ConnectedLobbyProps) {
+  const emptySlots = Math.max(0, 4 - players.length - dropped.length)
+
+  return (
+    <div className="online-lobby">
+      <section className="panel online-wait-panel">
+        <div className="panel-title">
+          {reconnecting
+            ? 'Reconnecting'
+            : isHost
+              ? 'Room open'
+              : 'In the room'}
+        </div>
+        <h3 className="online-heading">
+          {code ? formatRoomCode(code) : 'Room'}
+        </h3>
+        <p className="online-copy online-centred">
+          {isHost
+            ? 'Share the code or invite link, then start when at least two players are ready.'
+            : 'Waiting for the host to start the match.'}
+        </p>
+
+        {code && (
+          <div className="online-code-box">
+            <strong>{formatRoomCode(code)}</strong>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <button className="btn btn-sm" onClick={onCopyCode}>
+                {copied === 'code' ? 'Copied' : 'Copy Code'}
+              </button>
+              <button className="btn btn-sm btn-ghost" onClick={onCopyLink}>
+                {copied === 'link' ? 'Copied' : 'Copy Invite Link'}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {inviteUrl && (
+          <p className="online-small" style={{ wordBreak: 'break-all' }}>
+            {inviteUrl}
+          </p>
+        )}
+
+        <div className="online-roster">
+          {players.map((player) => (
+            <div className="online-roster-row" key={player.id}>
+              <span className="online-roster-name">
+                {player.name}
+                {player.id === myId ? ' · You' : ''}
+              </span>
+              {player.isHost && <span className="online-roster-tag">Host</span>}
+            </div>
+          ))}
+          {dropped.map((player) => (
+            <div className="online-roster-row online-roster-empty" key={player.id}>
+              <span className="online-roster-name">{player.name}</span>
+              <span className="online-roster-tag">Reconnecting…</span>
+            </div>
+          ))}
+          {Array.from({ length: emptySlots }, (_, index) => (
+            <div className="online-roster-row online-roster-empty" key={`empty-${index}`}>
+              <span className="online-roster-name">Waiting for player…</span>
+            </div>
+          ))}
+        </div>
+
+        <div className="modal-actions">
+          {isHost ? (
+            <button
+              className="btn btn-primary"
+              onClick={onStart}
+              disabled={players.length < 2 || reconnecting}
+            >
+              {players.length < 2
+                ? 'Waiting for players'
+                : `Start Match (${players.length}/4)`}
+            </button>
+          ) : (
+            <span className="online-rematch-note">
+              {reconnecting ? 'Reconnecting…' : 'The host starts the match.'}
+            </span>
+          )}
+          <button className="btn btn-ghost" onClick={onLeave}>
+            Leave Room
+          </button>
+          <button className="btn btn-ghost" onClick={onMenu}>
+            Main Menu
+          </button>
+        </div>
       </section>
     </div>
   )

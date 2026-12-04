@@ -3,9 +3,10 @@ import type { InputManager } from '../engine/input'
 
 interface Props {
   getInput: () => InputManager | null
+  actions?: boolean
 }
 
-export function TouchControls({ getInput }: Props) {
+export function TouchControls({ getInput, actions = true }: Props) {
   return (
     <div className="touch-layer">
       <Stick
@@ -20,31 +21,33 @@ export function TouchControls({ getInput }: Props) {
           getInput()?.setTouch({ aimX: x, aimY: y, aimActive: active, fire: active })
         }
       />
-      <div className="touch-actions">
-        <button
-          className="touch-btn"
-          aria-label="Cycle weapon"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            getInput()?.pulseCycle(1)
-          }}
-        >
-          SWAP
-        </button>
-        <button
-          className="touch-btn"
-          aria-label="Overdrive"
-          onPointerDown={(event) => {
-            event.preventDefault()
-            getInput()?.setTouch({ overdrive: true })
-          }}
-          onPointerUp={() => getInput()?.setTouch({ overdrive: false })}
-          onPointerCancel={() => getInput()?.setTouch({ overdrive: false })}
-          onPointerLeave={() => getInput()?.setTouch({ overdrive: false })}
-        >
-          BOOST
-        </button>
-      </div>
+      {actions && (
+        <div className="touch-actions">
+          <button
+            className="touch-btn"
+            aria-label="Cycle weapon"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              getInput()?.pulseCycle(1)
+            }}
+          >
+            SWAP
+          </button>
+          <button
+            className="touch-btn"
+            aria-label="Overdrive"
+            onPointerDown={(event) => {
+              event.preventDefault()
+              getInput()?.setTouch({ overdrive: true })
+            }}
+            onPointerUp={() => getInput()?.setTouch({ overdrive: false })}
+            onPointerCancel={() => getInput()?.setTouch({ overdrive: false })}
+            onPointerLeave={() => getInput()?.setTouch({ overdrive: false })}
+          >
+            BOOST
+          </button>
+        </div>
+      )}
     </div>
   )
 }
