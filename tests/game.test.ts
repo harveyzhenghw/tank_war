@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest'
 import { Game } from '../src/engine/game'
 import type { MatchResult } from '../src/engine/api'
 import { killTank } from '../src/engine/systems/damage'
+import { CAMPAIGN_ENEMY_MODS, DIFFICULTY } from '../src/data/balance'
+import { BOSSES } from '../src/data/bosses'
 import type { Tank } from '../src/engine/types'
 
 const STEP = 1 / 60
@@ -442,6 +444,62 @@ describe('bosses', () => {
     expect(boss.enraged).toBe(true)
     expect(boss.reloadScale).toBeGreaterThan(reload)
     expect(game.getHud().boss!.enraged).toBe(true)
+  })
+})
+
+describe('campaign enemy tuning', () => {
+  it('slows, weakens and reduces the fire rate of campaign bots', () => {
+    const campaign = new Game({
+      mode: 'campaign',
+      mapId: 'foundry',
+      objective: 'elimination',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 1,
+      seed: 81,
+    })
+    const skirmish = new Game({
+      mode: 'skirmish',
+      mapId: 'foundry',
+      objective: 'deathmatch',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 1,
+      targetKills: 5,
+      seed: 81,
+    })
+
+    const campaignBot = campaign.world.tanks.find((tank) => tank.isBot)!
+    const skirmishBot = skirmish.world.tanks.find((tank) => tank.isBot)!
+    const profile = DIFFICULTY.normal
+
+    expect(campaignBot.speed).toBeCloseTo(profile.speed * CAMPAIGN_ENEMY_MODS.speedMul)
+    expect(campaignBot.reloadScale).toBeCloseTo(profile.fireScale * CAMPAIGN_ENEMY_MODS.reloadMul)
+    expect(campaignBot.damageScale).toBeCloseTo(CAMPAIGN_ENEMY_MODS.damageMul)
+
+    expect(skirmishBot.speed).toBeCloseTo(profile.speed)
+    expect(skirmishBot.reloadScale).toBeCloseTo(profile.fireScale)
+    expect(skirmishBot.damageScale).toBeCloseTo(1)
+  })
+
+  it('applies the same handicap to campaign bosses', () => {
+    const game = new Game({
+      mode: 'campaign',
+      mapId: 'ashfield',
+      objective: 'elimination',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 0,
+      bossId: 'ironMarshal',
+      seed: 82,
+    })
+
+    const boss = game.world.tanks.find((tank) => tank.isBoss)!
+    const def = BOSSES.ironMarshal
+
+    expect(boss.speed).toBeCloseTo(def.speed * CAMPAIGN_ENEMY_MODS.speedMul)
+    expect(boss.reloadScale).toBeCloseTo(def.reloadScale * CAMPAIGN_ENEMY_MODS.reloadMul)
+    expect(boss.damageScale).toBeCloseTo(def.damageScale * CAMPAIGN_ENEMY_MODS.damageMul)
   })
 })
 

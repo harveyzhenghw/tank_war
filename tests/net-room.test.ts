@@ -341,6 +341,72 @@ describe('Room over a fake transport', () => {
     expect(second.status.phase).toBe('connected')
   })
 
+  it('promotes the longest-present client when the host leaves', async () => {
+    const network = new FakeNetwork()
+    const hostChangesA: string[] = []
+    const hostChangesB: string[] = []
+
+    const host = track(
+      hostRoom('Tank War', {}, {
+        ...baseOptions(network),
+        playerId: 'phostaaaaaaa',
+        name: 'Host',
+      }),
+    )
+    await settle()
+
+    const first = track(
+      joinRoom(
+        'Tank War',
+        host.code,
+        { onHostChanged: (id) => hostChangesA.push(id) },
+        {
+          ...baseOptions(network),
+          playerId: 'pclientaaaaa',
+          name: 'First',
+          hostMigration: true,
+          takeoverWindowMs: 25,
+        },
+      ),
+    )
+    await settle()
+
+    const second = track(
+      joinRoom(
+        'Tank War',
+        host.code,
+        { onHostChanged: (id) => hostChangesB.push(id) },
+        {
+          ...baseOptions(network),
+          playerId: 'pclientbbbbb',
+          name: 'Second',
+          hostMigration: true,
+          takeoverWindowMs: 25,
+        },
+      ),
+    )
+    await settle()
+
+    expect(first.hostId).toBe('phostaaaaaaa')
+    expect(second.hostId).toBe('phostaaaaaaa')
+
+    host.close()
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 80))
+    await settle()
+
+    expect(first.isHost).toBe(true)
+    expect(first.hostId).toBe('pclientaaaaa')
+    expect(first.status.phase).toBe('connected')
+    expect(first.code).toBe(host.code)
+    expect(hostChangesA).toContain('pclientaaaaa')
+
+    expect(second.hostId).toBe('pclientaaaaa')
+    expect(second.isHost).toBe(false)
+    expect(second.status.phase).toBe('connected')
+    expect(hostChangesB).toContain('pclientaaaaa')
+  })
+
   it('rejects a fifth player when the room is full', async () => {
     const network = new FakeNetwork()
     const host = track(

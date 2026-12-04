@@ -51,6 +51,17 @@ export interface LobbyMessage {
   v: typeof PROTOCOL_VERSION
 }
 
+/** Host went to the background; clients freeze instead of dead-reckoning. */
+export interface PauseMessage {
+  t: 'pause'
+  v: typeof PROTOCOL_VERSION
+}
+
+export interface ResumeMessage {
+  t: 'resume'
+  v: typeof PROTOCOL_VERSION
+}
+
 /**
  * Wire form of a snapshot. Player and bullet objects are flattened to arrays so
  * the repeated key names disappear from the ~20 Hz stream. The parser expands
@@ -95,6 +106,8 @@ export type NetMessage =
   | SnapshotMessage
   | RematchMessage
   | LobbyMessage
+  | PauseMessage
+  | ResumeMessage
 
 export function createStartMessage(
   players: MatchPlayer[],
@@ -509,6 +522,10 @@ export function parseNetMessage(raw: unknown): NetMessage | null {
       return { t: 'rematch', v: PROTOCOL_VERSION }
     case 'lobby':
       return { t: 'lobby', v: PROTOCOL_VERSION }
+    case 'pause':
+      return { t: 'pause', v: PROTOCOL_VERSION }
+    case 'resume':
+      return { t: 'resume', v: PROTOCOL_VERSION }
     default:
       return null
   }

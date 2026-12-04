@@ -4,6 +4,8 @@ import { formatRoomCode, normalizeRoomCode } from '../net'
 import type { PlayerId, PlayerInfo, RoomPhase } from '../net'
 import { useNetRoom } from '../online/useNetRoom'
 import { useOnlineMatch } from '../online/useOnlineMatch'
+import { useConnectionState } from '../online/useConnectionState'
+import { useWakeLock } from '../online/useWakeLock'
 import { AudioEngine } from '../audio/synth'
 import type { SfxName } from '../engine/types'
 import { prefersTouch } from '../settings'
@@ -75,6 +77,8 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   const [leaveConfirm, setLeaveConfirm] = useState(false)
   const [leaveTarget, setLeaveTarget] = useState<'lobby' | 'menu'>('lobby')
   const [dropped, setDropped] = useState<PlayerInfo[]>([])
+  const [switchingHost, setSwitchingHost] = useState(false)
+  const switchTimerRef = useRef<number | null>(null)
 
   const onRoomMessage = useCallback((from: PlayerId, data: unknown) => {
     matchMessageRef.current(from, data)
@@ -95,11 +99,21 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
     setDropped((list) => list.filter((item) => item.id !== player.id))
   }, [])
 
+  const onHostChanged = useCallback(() => {
+    // Snapshots are not a full simulation, so migration honestly restarts the
+    // match from the lobby instead of pretending the old round is intact.
+    matchApiRef.current?.endMatch()
+    setSwitchingHost(true)
+    if (switchTimerRef.current !== null) window.clearTimeout(switchTimerRef.current)
+    switchTimerRef.current = window.setTimeout(() => setSwitchingHost(false), 2500)
+  }, [])
+
   const room = useNetRoom({
     onMessage: onRoomMessage,
     onLeave: onPlayerLeave,
     onDrop: onPlayerDrop,
     onRejoin: onPlayerRejoin,
+    onHostChanged,
   })
   joinRoomRef.current = room.join
 
@@ -126,6 +140,9 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   matchMessageRef.current = match.handleMessage
   matchApiRef.current = match
 
+  useWakeLock(inRoom && match.started)
+  const connection = useConnectionState()
+
   const warning = secureContextWarning()
   const touchEnabled =
     settings.touch === 'on' || (settings.touch === 'auto' && prefersTouch())
@@ -138,6 +155,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      if (switchTimerRef.current !== null) window.clearTimeout(switchTimerRef.current)
     }
   }, [])
 
@@ -245,6 +263,13 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
 
       {warning && <div className="online-warning">{warning}</div>}
 
+      {!connection.online && (
+        <div className="online-warning">
+          You are offline. The connection keeps retrying and the match resumes when
+          the network returns.
+        </div>
+      )}
+
       {!inRoom && (
         <OnlineLobby
           phase={room.phase}
@@ -277,6 +302,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
           isHost={room.isHost}
           copied={copied}
           reconnecting={room.phase === 'reconnecting'}
+          switchingHost={switchingHost}
           onCopyCode={copyRoomCode}
           onCopyLink={copyInviteLink}
           onStart={match.startMatch}
@@ -300,13 +326,39 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
             {touchEnabled && <TouchControls getInput={match.getInput} actions={false} />}
 
             {room.phase === 'reconnecting' ? (
-              <div className="online-banner">Reconnecting to the host…</div>
+              <div className="online-banner">
+                {room.status.message ?? 'Reconnecting to the host…'}
+              </div>
             ) : (
               dropped.length > 0 && (
                 <div className="online-banner">
                   {dropped.map((player) => player.name).join(', ')} reconnecting…
                 </div>
               )
+            )}
+
+            {switchingHost && (
+              <div className="overlay">
+                <div className="modal">
+                  <h1>Switching Host…</h1>
+                  <p className="sub">
+                    The host left. A new host is taking over and the match will
+                    restart from the lobby.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {match.hostPaused && !roundInfo && (
+              <div className="overlay">
+                <div className="modal">
+                  <h1>Match Paused</h1>
+                  <p className="sub">
+                    The host switched tabs or locked their screen. The match resumes
+                    automatically when they return.
+                  </p>
+                </div>
+              </div>
             )}
 
             {roundInfo && (
@@ -578,6 +630,7 @@ interface ConnectedLobbyProps {
   isHost: boolean
   copied: 'code' | 'link' | null
   reconnecting: boolean
+  switchingHost: boolean
   onCopyCode: () => void
   onCopyLink: () => void
   onStart: () => boolean
@@ -594,6 +647,7 @@ function ConnectedLobby({
   isHost,
   copied,
   reconnecting,
+  switchingHost,
   onCopyCode,
   onCopyLink,
   onStart,
@@ -606,19 +660,23 @@ function ConnectedLobby({
     <div className="online-lobby">
       <section className="panel online-wait-panel">
         <div className="panel-title">
-          {reconnecting
-            ? 'Reconnecting'
-            : isHost
-              ? 'Room open'
-              : 'In the room'}
+          {switchingHost
+            ? 'Switching host'
+            : reconnecting
+              ? 'Reconnecting'
+              : isHost
+                ? 'Room open'
+                : 'In the room'}
         </div>
         <h3 className="online-heading">
           {code ? formatRoomCode(code) : 'Room'}
         </h3>
         <p className="online-copy online-centred">
-          {isHost
-            ? 'Share the code or invite link, then start when at least two players are ready.'
-            : 'Waiting for the host to start the match.'}
+          {switchingHost
+            ? 'The previous host left. A new host is taking over; the match restarts from this lobby.'
+            : isHost
+              ? 'Share the code or invite link, then start when at least two players are ready.'
+              : 'Waiting for the host to start the match.'}
         </p>
 
         {code && (

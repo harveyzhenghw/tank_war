@@ -17,6 +17,7 @@ interface Options {
   onLeave?: (player: PlayerInfo) => void
   onRejoin?: (player: PlayerInfo) => void
   onDrop?: (player: PlayerInfo) => void
+  onHostChanged?: (hostId: PlayerId) => void
   name?: string
 }
 
@@ -38,6 +39,7 @@ export function useNetRoom({
   onLeave,
   onRejoin,
   onDrop,
+  onHostChanged,
   name,
 }: Options = {}) {
   const [status, setStatus] = useState<RoomStatus>(initialStatus)
@@ -54,12 +56,14 @@ export function useNetRoom({
   const onLeaveRef = useRef(onLeave)
   const onRejoinRef = useRef(onRejoin)
   const onDropRef = useRef(onDrop)
+  const onHostChangedRef = useRef(onHostChanged)
   const nameRef = useRef(name)
   onMessageRef.current = onMessage
   onJoinRef.current = onJoin
   onLeaveRef.current = onLeave
   onRejoinRef.current = onRejoin
   onDropRef.current = onDrop
+  onHostChangedRef.current = onHostChanged
   nameRef.current = name
 
   const sync = useCallback((room: Room | null) => {
@@ -100,7 +104,10 @@ export function useNetRoom({
         onDropRef.current?.(player)
         sync(roomRef.current)
       },
-      onHostChanged: () => sync(roomRef.current),
+      onHostChanged: (hostId: PlayerId) => {
+        onHostChangedRef.current?.(hostId)
+        sync(roomRef.current)
+      },
       onStatus: (next: RoomStatus) => {
         setStatus(next)
         setError(next.phase === 'error' ? (next.message ?? 'The room failed.') : null)

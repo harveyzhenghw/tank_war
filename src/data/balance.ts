@@ -74,6 +74,22 @@ export const DIFFICULTY: Record<Difficulty, BotProfile> = {
   },
 }
 
+export interface EnemyTuning {
+  speedMul: number
+  reloadMul: number
+  damageMul: number
+}
+
+/**
+ * Campaign-only handicap layered on top of the chosen difficulty profile.
+ * Other modes (skirmish, CTF) keep the raw difficulty values.
+ */
+export const CAMPAIGN_ENEMY_MODS: EnemyTuning = {
+  speedMul: 0.78,
+  reloadMul: 0.7,
+  damageMul: 0.65,
+}
+
 export const DIFFICULTY_LABEL: Record<Difficulty, string> = {
   easy: 'Rookie',
   normal: 'Soldier',

@@ -36,10 +36,12 @@ export default defineConfig({
         globPatterns: ['**/*.{js,css,html,svg,png,ico,webmanifest}'],
         cleanupOutdatedCaches: true,
         navigateFallback: 'index.html',
-        // Never answer an API request with the app shell. PeerJS signaling is
-        // a WebSocket and TURN is UDP/TCP, so a service worker cannot touch
-        // them; this only guards the credential proxy and future API routes.
-        navigateFallbackDenylist: [/^\/api\//],
+        // Never answer an API or signaling request with the app shell. PeerJS
+        // Cloud signaling is cross-origin and self-hosted PeerServer uses a
+        // WebSocket upgrade, while TURN is UDP/TCP, so the service worker can
+        // not cache those hops. The denylist keeps a self-hosted `/peerjs`
+        // path from ever falling back to the cached app shell.
+        navigateFallbackDenylist: [/^\/api\//, /^\/peerjs/, /^\/ice\//],
       },
       devOptions: { enabled: false },
     }),

@@ -4,7 +4,15 @@ import type { MapDef } from './types'
 import type { Vec2 } from './math'
 import { circleRectIntersect, pointInRect } from './math'
 import { createRng } from './rng'
-import { ENEMY_COLORS, PLAYER_STATS, PICKUP_KINDS, PICKUP_STATS, TEAM_COLORS, COINS_PER_KILL } from '../data/balance'
+import {
+  ENEMY_COLORS,
+  PLAYER_STATS,
+  PICKUP_KINDS,
+  PICKUP_STATS,
+  TEAM_COLORS,
+  COINS_PER_KILL,
+  type EnemyTuning,
+} from '../data/balance'
 import { CORE_WEAPONS, WEAPON_ORDER, startingAmmo } from '../data/weapons'
 import { DEFAULT_SKIN, SKINS } from '../data/skins'
 import { boosterEffects } from '../data/boosters'
@@ -146,6 +154,7 @@ export function spawnBot(
     fireScale: number
   },
   colorIndex: number,
+  tuning?: EnemyTuning,
 ): Tank {
   return addTank(world, {
     x: point.x,
@@ -157,12 +166,13 @@ export function spawnBot(
     color: ENEMY_COLORS[colorIndex % ENEMY_COLORS.length],
     hp: profile.hp,
     armor: profile.armor,
-    speed: profile.speed,
+    speed: profile.speed * (tuning?.speedMul ?? 1),
     turnRate: profile.turnRate,
     turretTurnRate: profile.turretTurnRate,
     hullAngle: world.rng.angle(),
     difficulty,
-    fireScale: profile.fireScale,
+    fireScale: profile.fireScale * (tuning?.reloadMul ?? 1),
+    damageScale: tuning?.damageMul ?? 1,
     weapons: CORE_WEAPONS,
     ammo: playerAmmo(CORE_WEAPONS, 1),
   })
@@ -173,6 +183,7 @@ export function spawnBoss(
   boss: BossDef,
   difficulty: Difficulty,
   point: Vec2,
+  tuning?: EnemyTuning,
 ): Tank {
   const scale = bossDifficultyScale(difficulty)
   const hp = Math.round(boss.hp * scale)
@@ -186,19 +197,19 @@ export function spawnBoss(
     color: boss.color,
     hp,
     armor: boss.armor,
-    speed: boss.speed,
+    speed: boss.speed * (tuning?.speedMul ?? 1),
     turnRate: boss.turnRate,
     turretTurnRate: boss.turretTurnRate,
     hullAngle: world.rng.angle(),
     difficulty,
-    fireScale: boss.reloadScale,
+    fireScale: boss.reloadScale * (tuning?.reloadMul ?? 1),
     weapons: boss.weapons,
     ammo: bossAmmo(boss.weapons),
     radius: boss.radius,
     isBoss: true,
     bossName: boss.name,
     bossTitle: boss.title,
-    damageScale: boss.damageScale * scale,
+    damageScale: boss.damageScale * scale * (tuning?.damageMul ?? 1),
     bounty: boss.bounty,
   })
 }

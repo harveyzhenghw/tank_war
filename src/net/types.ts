@@ -149,4 +149,8 @@ export interface RoomOptions {
   slotRetentionMs?: number
   reconnectDelayMs?: number
   maxReconnectAttempts?: number
+  /** Enable host migration; defaults to VITE_HOST_MIGRATION === 'true'. */
+  hostMigration?: boolean
+  /** How long the successor waits for the old host before taking over. */
+  takeoverWindowMs?: number
 }

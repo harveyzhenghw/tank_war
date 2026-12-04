@@ -9,7 +9,14 @@ import type {
 import type { PlayerControls, SfxName, Tank, World } from './types'
 import { EMPTY_CONTROLS } from './types'
 import { getMap } from '../data/maps'
-import { DIFFICULTY, BOSS_ENRAGE_AT, FLAG_CAPTURE_COINS, FLAG_CAPTURE_SCORE } from '../data/balance'
+import {
+  DIFFICULTY,
+  BOSS_ENRAGE_AT,
+  FLAG_CAPTURE_COINS,
+  FLAG_CAPTURE_SCORE,
+  CAMPAIGN_ENEMY_MODS,
+  type EnemyTuning,
+} from '../data/balance'
 import { BOSSES } from '../data/bosses'
 import { CORE_WEAPONS, WEAPON_ORDER } from '../data/weapons'
 import { DEFAULT_SKIN } from '../data/skins'
@@ -127,7 +134,13 @@ export class Game {
     if (this.options.objective !== 'versus') {
       const boss = this.options.bossId ? BOSSES[this.options.bossId] : undefined
       if (boss) {
-        spawnBoss(w, boss, this.options.difficulty, pickBotSpawn(w, 260))
+        spawnBoss(
+          w,
+          boss,
+          this.options.difficulty,
+          pickBotSpawn(w, 260),
+          this.enemyTuning(),
+        )
       }
       this.spawnBots(this.options.botCount)
     }
@@ -164,12 +177,17 @@ export class Game {
     }
   }
 
+  private enemyTuning(): EnemyTuning | undefined {
+    return this.options.mode === 'campaign' ? CAMPAIGN_ENEMY_MODS : undefined
+  }
+
   private spawnBots(count: number): void {
     const w = this.world
     const profile = DIFFICULTY[this.options.difficulty]
+    const tuning = this.enemyTuning()
     for (let i = 0; i < count; i++) {
       const point = pickBotSpawn(w)
-      spawnBot(w, this.options.difficulty, point, profile, this.botCounter++)
+      spawnBot(w, this.options.difficulty, point, profile, this.botCounter++, tuning)
     }
   }
 

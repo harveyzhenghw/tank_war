@@ -36,6 +36,8 @@ const DEFAULT_LINK_TIMEOUT_MS = 5000
 const DEFAULT_SLOT_RETENTION_MS = 30_000
 const DEFAULT_RECONNECT_DELAY_MS = 2000
 const DEFAULT_MAX_RECONNECT_ATTEMPTS = 10
+/** A takeover plus the old host's ID release can take longer than a normal retry. */
+const MIGRATION_RECONNECT_ATTEMPTS = 30
 const HANDSHAKE_TIMEOUT_MS = 10_000
 const HOST_ID_RETRIES = 4
 
@@ -84,9 +86,11 @@ function rejectMessage(reason: string): string {
  * ID, and lets the host keep its slot warm for 30 seconds.
  */
 export class RoomImpl implements Room {
-  readonly isHost: boolean
+  private _isHost: boolean
 
   private readonly game: string
+  private readonly migrationEnabled: boolean
+  private readonly takeoverWindowMs: number
   private readonly handlers: RoomHandlers
   private readonly options: RoomOptions
   private readonly maxPlayers: number
@@ -119,8 +123,10 @@ export class RoomImpl implements Room {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null
   private connectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private takeoverTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
   private hostIdAttempts = 0
+  private takingOver = false
   private pingId = 0
   private epoch = 0
   private closed = false
@@ -146,7 +152,12 @@ export class RoomImpl implements Room {
     this.game = game
     this.handlers = handlers
     this.options = options
-    this.isHost = isHost
+    this._isHost = isHost
+    this.migrationEnabled =
+      options.hostMigration ??
+      (typeof import.meta !== 'undefined' &&
+        import.meta.env?.VITE_HOST_MIGRATION === 'true')
+    this.takeoverWindowMs = options.takeoverWindowMs ?? 5000
     this.maxPlayers = Math.min(
       Math.max(options.maxPlayers ?? DEFAULT_MAX_PLAYERS, 2),
       6,
@@ -157,8 +168,11 @@ export class RoomImpl implements Room {
     this.linkTimeoutMs = options.linkTimeoutMs ?? DEFAULT_LINK_TIMEOUT_MS
     this.slotRetentionMs = options.slotRetentionMs ?? DEFAULT_SLOT_RETENTION_MS
     this.reconnectDelayMs = options.reconnectDelayMs ?? DEFAULT_RECONNECT_DELAY_MS
-    this.maxReconnectAttempts =
+    const requestedReconnects =
       options.maxReconnectAttempts ?? DEFAULT_MAX_RECONNECT_ATTEMPTS
+    this.maxReconnectAttempts = this.migrationEnabled
+      ? Math.max(requestedReconnects, MIGRATION_RECONNECT_ATTEMPTS)
+      : requestedReconnects
 
     this._myId = options.playerId ?? getStablePlayerId()
     this._code = isHost ? makeRoomCode() : normalizeRoomCode(code ?? '')
@@ -177,6 +191,10 @@ export class RoomImpl implements Room {
         dropped: false,
       })
     }
+  }
+
+  get isHost(): boolean {
+    return this._isHost
   }
 
   get code(): RoomCode {
@@ -367,6 +385,27 @@ export class RoomImpl implements Room {
   }
 
   private retryHostId(): void {
+    if (this.takingOver) {
+      // A takeover must keep the existing code so clients keep retrying the
+      // same deterministic host peer ID.
+      if (this.hostIdAttempts >= HOST_ID_RETRIES) {
+        this.fail('Could not take over the room. Ask the host to restart it.')
+        return
+      }
+      this.hostIdAttempts += 1
+      this.stopHeartbeat()
+      this.destroyTransport()
+      this.setStatus({
+        phase: 'connecting',
+        signaling: 'connecting',
+        message: 'Switching host…',
+      })
+      setTimeout(() => {
+        if (!this.closed) void this.openTransport()
+      }, 1000)
+      return
+    }
+
     if (this.hostIdAttempts >= HOST_ID_RETRIES) {
       this.fail('Could not reserve a room code. Try again.')
       return
@@ -491,6 +530,9 @@ export class RoomImpl implements Room {
       existing.info = {
         ...existing.info,
         name: hello.name,
+        // A former host that reloads after a takeover rejoins as a normal
+        // client; the new host keeps the authoritative slot.
+        isHost: false,
       }
       this.linkOwners.set(link, hello.playerId)
       this.sendWelcome(link, hello.playerId)
@@ -732,10 +774,14 @@ export class RoomImpl implements Room {
     welcome: Extract<Envelope, { k: 'welcome' }>,
   ): void {
     const wasWelcomed = this.welcomed
+    const previousHostId = this._hostId
     this.welcomed = true
     this.reconnectAttempts = 0
+    this.hostIdAttempts = 0
+    this.takingOver = false
     this.clearConnectTimer()
     this.clearReconnectTimer()
+    this.clearTakeoverTimer()
     this._hostId = welcome.hostId
     this.epoch = welcome.epoch
 
@@ -786,6 +832,10 @@ export class RoomImpl implements Room {
       }
     }
 
+    if (previousHostId && previousHostId !== welcome.hostId) {
+      this.handlers.onHostChanged?.(welcome.hostId)
+    }
+
     this.startHeartbeat()
   }
 
@@ -804,6 +854,91 @@ export class RoomImpl implements Room {
       message: 'Reconnecting to the host…',
     })
     this.scheduleReconnect()
+    this.startMigration()
+  }
+
+  // -------------------------------------------------------------------------
+  // Host migration
+  // -------------------------------------------------------------------------
+
+  /**
+   * Deterministic successor: the longest-present non-host player. Every client
+   * sees the same roster, so in the common case exactly one promotes.
+   */
+  private successorId(): PlayerId | null {
+    const candidates = [...this.roster.values()]
+      .map((entry) => entry.info)
+      .filter((player) => player.id !== this._hostId)
+      .sort(
+        (a, b) =>
+          a.joinedAt - b.joinedAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+      )
+    return candidates[0]?.id ?? null
+  }
+
+  private startMigration(): void {
+    if (!this.migrationEnabled || this.closed || this._isHost) return
+    if (this.takeoverTimer !== null) return
+    if (this.successorId() !== this._myId) return
+
+    this.setStatus({
+      phase: 'reconnecting',
+      signaling: this.transport?.open ? 'connected' : this._status.signaling,
+      message: 'Switching host…',
+    })
+    // Give the old host five seconds to come back before claiming the room.
+    this.takeoverTimer = setTimeout(() => {
+      this.takeoverTimer = null
+      this.promote()
+    }, this.takeoverWindowMs)
+  }
+
+  private clearTakeoverTimer(): void {
+    if (this.takeoverTimer !== null) {
+      clearTimeout(this.takeoverTimer)
+      this.takeoverTimer = null
+    }
+  }
+
+  private promote(): void {
+    if (this.closed || this._isHost) return
+    if (!this.roster.has(this._myId)) return
+
+    this._isHost = true
+    this._hostId = this._myId
+    this.epoch += 1
+    this.takingOver = true
+    this.hostIdAttempts = 0
+    this.reconnectAttempts = 0
+    this.clearConnectTimer()
+    this.clearReconnectTimer()
+    this.stopHeartbeat()
+
+    if (this.hostLink) {
+      this.hostLink.close()
+      this.hostLink = null
+    }
+    this.destroyTransport()
+
+    const nowAt = now()
+    for (const [id, entry] of this.roster) {
+      entry.link = null
+      entry.dropped = id !== this._myId
+      entry.lastSeen = nowAt
+      entry.info = {
+        ...entry.info,
+        isHost: id === this._myId,
+      }
+      if (id !== this._myId) this.startSlotTimer(id)
+    }
+
+    this.setStatus({
+      phase: 'connecting',
+      signaling: 'connecting',
+      message: 'Switching host…',
+    })
+    this.handlers.onHostChanged?.(this._myId)
+    void this.openTransport()
   }
 
   private scheduleReconnect(): void {
@@ -977,6 +1112,7 @@ export class RoomImpl implements Room {
     this.stopHeartbeat()
     this.clearConnectTimer()
     this.clearReconnectTimer()
+    this.clearTakeoverTimer()
     for (const timer of this.pendingLinks.values()) clearTimeout(timer)
     this.pendingLinks.clear()
     for (const timer of this.slotTimers.values()) clearTimeout(timer)

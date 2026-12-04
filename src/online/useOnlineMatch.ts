@@ -138,7 +138,9 @@ export function useOnlineMatch({
   const [roundOver, setRoundOver] = useState<RoundOverInfo | null>(null)
   const [rematchRequested, setRematchRequested] = useState(false)
   const [started, setStarted] = useState(false)
+  const [hostPaused, setHostPaused] = useState(false)
   const [matchPlayers, setMatchPlayers] = useState<MatchPlayer[]>([])
+  const hostPausedRef = useRef(false)
 
   const setStartedBoth = useCallback((value: boolean) => {
     startedRef.current = value
@@ -175,6 +177,8 @@ export function useOnlineMatch({
     lastCountdownRef.current = -1
     lastRemoteMuzzlesRef.current.clear()
     shakeRef.current = 0
+    hostPausedRef.current = false
+    setHostPaused(false)
     setRoundOver(null)
     setRematchRequested(false)
   }, [])
@@ -339,6 +343,20 @@ export function useOnlineMatch({
 
       if (message.t === 'rematch') {
         if (current.isHost) setRematchRequested(true)
+        return
+      }
+
+      if (message.t === 'pause') {
+        if (current.isHost) return
+        hostPausedRef.current = true
+        setHostPaused(true)
+        return
+      }
+
+      if (message.t === 'resume') {
+        if (current.isHost) return
+        hostPausedRef.current = false
+        setHostPaused(false)
         return
       }
 
@@ -523,6 +541,16 @@ export function useOnlineMatch({
         return
       }
 
+      if (hostPausedRef.current) {
+        drawOnlineGame(canvas, state, {
+          localId: room.myId,
+          rtt: null,
+          shake: shakeRef.current,
+          aim: crosshairRef.current,
+        })
+        return
+      }
+
       hostAccumulator = Math.min(0.2, hostAccumulator + dt)
       const controls = sampleControls()
       const localTank = state.players[room.myId]?.tank ?? state.players[state.order[0]].tank
@@ -599,7 +627,9 @@ export function useOnlineMatch({
       const latest = snapshotRef.current
       const canMove = latest?.phase === 'playing'
       const myId = room.myId
-      predictionAccumulator = Math.min(0.2, predictionAccumulator + dt)
+      predictionAccumulator = hostPausedRef.current
+        ? 0
+        : Math.min(0.2, predictionAccumulator + dt)
       const controls = sampleControls()
 
       while (predictionAccumulator >= FIXED_STEP) {
@@ -774,8 +804,34 @@ export function useOnlineMatch({
       raf = requestAnimationFrame(frame)
     }
 
+    const setPaused = (paused: boolean) => {
+      if (!room.isHost || hostPausedRef.current === paused) return
+      hostPausedRef.current = paused
+      setHostPaused(paused)
+      room.broadcast({ t: paused ? 'pause' : 'resume', v: PROTOCOL_VERSION })
+    }
+
+    // Mobile browsers freeze or throttle a backgrounded tab. The host freezes
+    // the simulation explicitly and tells clients, instead of letting everyone
+    // drift apart while frames stop arriving.
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        setPaused(true)
+        return
+      }
+      setPaused(false)
+      previous = performance.now()
+      hostAccumulator = 0
+      predictionAccumulator = 0
+      if (roundOverAtRef.current !== null) roundOverAtRef.current = performance.now()
+    }
+    document.addEventListener('visibilitychange', onVisibility)
+
     raf = requestAnimationFrame(frame)
-    return () => cancelAnimationFrame(raf)
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility)
+      cancelAnimationFrame(raf)
+    }
   }, [
     canvasRef,
     enabled,
@@ -792,6 +848,7 @@ export function useOnlineMatch({
     roundOver,
     rematchRequested,
     started,
+    hostPaused,
     matchPlayers,
     startMatch,
     playAgain,
