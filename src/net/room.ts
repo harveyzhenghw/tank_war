@@ -859,7 +859,7 @@ export class RoomImpl implements Room {
   }
 
   private handleHostLinkLost(link: TransportLink): void {
-    if (this.closed || link !== this.hostLink) return
+    if (this.closed || this._isHost || link !== this.hostLink) return
     this.hostLink = null
     this.welcomed = false
     this.clearConnectTimer()
@@ -934,8 +934,11 @@ export class RoomImpl implements Room {
     this.stopHeartbeat()
 
     if (this.hostLink) {
-      this.hostLink.close()
+      // Null the reference before closing so the close handler sees that this
+      // room is no longer a client.
+      const link = this.hostLink
       this.hostLink = null
+      link.close()
     }
     this.destroyTransport()
 

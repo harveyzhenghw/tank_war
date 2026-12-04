@@ -357,6 +357,9 @@ export function useOnlineMatch({
         if (current.isHost) return
         hostPausedRef.current = false
         setHostPaused(false)
+        // The snapshot buffer is stale after a pause; drop it so the first
+        // new snapshot starts a clean interpolation window instead of a jump.
+        bufferRef.current = []
         return
       }
 

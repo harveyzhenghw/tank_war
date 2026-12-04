@@ -85,9 +85,9 @@ export interface EnemyTuning {
  * Other modes (skirmish, CTF) keep the raw difficulty values.
  */
 export const CAMPAIGN_ENEMY_MODS: EnemyTuning = {
-  speedMul: 0.6,
-  reloadMul: 0.5,
-  damageMul: 0.5,
+  speedMul: 0.45,
+  reloadMul: 0.35,
+  damageMul: 0.35,
 }
 
 export const DIFFICULTY_LABEL: Record<Difficulty, string> = {

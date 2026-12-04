@@ -137,40 +137,59 @@ Pick any of the ten arenas, the number of hostiles (1–6), a difficulty (**Rook
 Two players, no bots, no respawns — last tank standing. Both tanks share one screen, one
 keyboard and optionally two gamepads.
 
-### Online Duel
+### Online Battle
 
-Browser-to-browser duels over PeerJS/WebRTC, with no game server. One player creates a
-room, the other joins with the room code or a shared invite link. The host runs the
+Browser-to-browser battles over PeerJS/WebRTC, with no game server. One player creates a
+room, 1–3 others join with the room code or a shared invite link. The host runs the
 authoritative simulation: clients send analog input at 60 Hz, the host resolves movement,
-hits, health and round wins, and sends 30 Hz snapshots back. The client predicts its own
-movement from unacknowledged inputs and interpolates the remote tank and bullets about
+hits, health and round wins, and sends 20 Hz snapshots back. The client predicts its own
+movement from unacknowledged inputs and interpolates other tanks and bullets about
 100 ms behind the newest snapshot.
 
-- 800 x 600 arena, symmetric cover, **first to 3 round wins**.
+- 2–4 players, 800 x 600 arena, symmetric cover, **first to 3 round wins**.
 - 100 HP, 25 damage per hit, 500 ms reload.
 - Next round starts automatically after a short break. A rematch resets the series, and the
-  host can return to the lobby without closing the room so a new opponent can join.
+  host can return to the lobby without closing the room so new players can join.
+- Late joiners wait in the lobby until the next match.
 - Same controls as single-player: WASD or left stick drive, mouse or right stick aim,
   click / `Space` / trigger fire, `Q`/`E` manual turret, touch overlay on coarse pointers.
   The **Drive mode** setting applies online too.
-- Invite links look like `?room=TW-XXXX-XXXX` and auto-fill and join the room.
-- Disconnects, stalls and incompatible client versions show a clear status instead of a
-  frozen arena.
-- PeerJS's public signalling service and public STUN servers are used. No TURN server is
-  included, so restrictive or symmetric NATs may block a connection.
+- Invite links look like `?room=XXXX` and auto-fill and join the room.
+- Disconnects show **Reconnecting…** while the host holds the slot for 30 seconds; the
+  player rejoins with the same stable ID when the network returns.
+- Host migration is available behind `VITE_HOST_MIGRATION=true` (see `.env.example`). It
+  moves authority to the longest-present client after a 5-second takeover window. The new
+  host cannot recover a snapshot-perfect round, so the match honestly restarts from the
+  lobby instead of pretending the old state survived.
+- Signaling is PeerJS Cloud by default, with an optional self-hosted PeerServer fallback.
+  TURN credentials are minted by `netlify/functions/turn-credentials.ts` so restrictive or
+  symmetric NATs can still connect. Without TURN those networks may fail; the app reports
+  the failure instead of hiding it.
 
 ```bash
 npm install
 npm run dev
 ```
 
-Open the app in two windows, choose **Online Duel** in both, create a room in one, and join
-with its code in the other. The lobby's **Copy Invite Link** button produces a URL that
+Open the app in two windows, choose **Online Battle** in both, create a room in one, and
+join with its code in the other. The lobby's **Copy Invite Link** button produces a URL that
 joins the room automatically. HTTPS (or localhost) is required for WebRTC.
 
-To play across restrictive networks, point `VITE_PEER_ICE_SERVERS` at your own TURN server
-before starting or building. The value is a JSON array of `RTCIceServer` objects; see
-`.env.example`. Without TURN, some home, office and mobile networks cannot connect.
+To play across restrictive networks, configure `VITE_TURN_*` (or the Netlify variables
+`METERED_API_KEY` / `METERED_DOMAIN`) as described in `.env.example`. Without TURN, some
+home, office and mobile networks cannot connect.
+
+#### Netcode debugging
+
+Append these query parameters in development or when testing a preview build:
+
+| Parameter | Effect |
+| --------- | ------ |
+| `?debug=1` | Opens the network overlay (role, RTT, bytes/s, peers, epoch, ICE mode). A three-finger tap toggles it on touch devices. |
+| `?lag=150&jitter=50&loss=5` | Delays and drops outgoing gameplay messages to imitate a worse link. Heartbeats stay reliable so the room is not torn down by the simulator. |
+| `?relay=1` | Forces `iceTransportPolicy: 'relay'`, so only TURN candidates are used. Fails on purpose when TURN is not configured. |
+
+See `TESTING.md` for the manual acceptance checklist and recorded results.
 
 ## Weapons
 
