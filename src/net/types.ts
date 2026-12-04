@@ -6,6 +6,8 @@
  * touching gameplay code.
  */
 
+import type { NetworkConditions } from './simulate'
+
 export type PlayerId = string
 export type RoomCode = string
 
@@ -39,6 +41,10 @@ export interface RoomStats {
   bytesReceived: number
   messagesSent: number
   messagesReceived: number
+  /** Application messages dropped by the development simulator. */
+  messagesDropped: number
+  /** Host migration epoch; increases each time a new host takes over. */
+  epoch: number
   rttMs: number | null
   peers: number
 }
@@ -123,6 +129,8 @@ export interface TransportOptions {
   iceServers: RTCIceServer[]
   signaling: SignalingConfig[]
   debug?: number
+  /** Force ICE to use TURN (`iceTransportPolicy: 'relay'`). */
+  relayOnly?: boolean
 }
 
 export type TransportFactory = (
@@ -153,4 +161,8 @@ export interface RoomOptions {
   hostMigration?: boolean
   /** How long the successor waits for the old host before taking over. */
   takeoverWindowMs?: number
+  /** Development-only lag/jitter/loss simulator; defaults to URL params. */
+  conditions?: NetworkConditions | null
+  /** Force TURN (`?relay=1`); defaults to the URL parameter. */
+  relayOnly?: boolean
 }

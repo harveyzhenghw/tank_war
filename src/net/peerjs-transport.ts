@@ -236,7 +236,10 @@ export class PeerJSTransport implements Transport {
       secure: config?.secure,
       key: config?.key,
       debug: (this.options.debug ?? 0) as LogLevel,
-      config: { iceServers: this.options.iceServers },
+      config: {
+        iceServers: this.options.iceServers,
+        ...(this.options.relayOnly ? { iceTransportPolicy: 'relay' as const } : {}),
+      },
     }
   }
 

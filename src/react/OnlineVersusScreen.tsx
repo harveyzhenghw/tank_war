@@ -6,10 +6,16 @@ import { useNetRoom } from '../online/useNetRoom'
 import { useOnlineMatch } from '../online/useOnlineMatch'
 import { useConnectionState } from '../online/useConnectionState'
 import { useWakeLock } from '../online/useWakeLock'
+import {
+  debugFromSearch,
+  parseNetworkConditions,
+  relayOnlyFromSearch,
+} from '../net/simulate'
 import { AudioEngine } from '../audio/synth'
 import type { SfxName } from '../engine/types'
 import { prefersTouch } from '../settings'
 import type { Settings } from '../settings'
+import { NetDebugOverlay } from './NetDebugOverlay'
 import { TouchControls } from './TouchControls'
 
 interface Props {
@@ -64,11 +70,20 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   // double effect run still joins exactly once.
   const [inviteCode] = useState<string | null>(() => {
     if (typeof window === 'undefined') return null
-    const raw = new URLSearchParams(window.location.search).get('room')
+    const params = new URLSearchParams(window.location.search)
+    const raw = params.get('room')
     if (!raw) return null
     const normalized = normalizeRoomCode(raw)
     if (normalized.length < 4) return null
-    window.history.replaceState(null, '', window.location.pathname)
+    // Remove only the invite parameter so `?debug=1`, `?lag=` and `?relay=1`
+    // survive a shared invite link.
+    params.delete('room')
+    const rest = params.toString()
+    window.history.replaceState(
+      null,
+      '',
+      `${window.location.pathname}${rest ? `?${rest}` : ''}`,
+    )
     return normalized
   })
 
@@ -79,6 +94,9 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   const [dropped, setDropped] = useState<PlayerInfo[]>([])
   const [switchingHost, setSwitchingHost] = useState(false)
   const switchTimerRef = useRef<number | null>(null)
+  const [debugOpen, setDebugOpen] = useState(debugFromSearch)
+  const [conditions] = useState(parseNetworkConditions)
+  const [relayOnly] = useState(relayOnlyFromSearch)
 
   const onRoomMessage = useCallback((from: PlayerId, data: unknown) => {
     matchMessageRef.current(from, data)
@@ -157,6 +175,16 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
       if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
       if (switchTimerRef.current !== null) window.clearTimeout(switchTimerRef.current)
     }
+  }, [])
+
+  // Three-finger tap toggles the same overlay as `?debug=1`, which matters on a
+  // phone where editing the URL mid-match is not practical.
+  useEffect(() => {
+    const onTouchStart = (event: TouchEvent) => {
+      if (event.touches.length >= 3) setDebugOpen((open) => !open)
+    }
+    window.addEventListener('touchstart', onTouchStart, { passive: true })
+    return () => window.removeEventListener('touchstart', onTouchStart)
   }, [])
 
   useEffect(() => {
@@ -461,6 +489,16 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
           </div>
         </div>
       )}
+
+      <NetDebugOverlay
+        open={debugOpen}
+        onClose={() => setDebugOpen(false)}
+        room={room.room}
+        getStats={match.getNetStats}
+        conditions={conditions}
+        relayOnly={relayOnly}
+        connection={connection}
+      />
     </div>
   )
 }

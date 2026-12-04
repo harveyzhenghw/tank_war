@@ -27,6 +27,11 @@ import {
 } from './ids'
 import { buildSignalingConfigs } from './signaling'
 import { loadIceServers } from './ice'
+import {
+  parseNetworkConditions,
+  relayOnlyFromSearch,
+  type NetworkConditions,
+} from './simulate'
 import { PeerJSTransport } from './peerjs-transport'
 
 const DEFAULT_MAX_PLAYERS = 4
@@ -91,6 +96,8 @@ export class RoomImpl implements Room {
   private readonly game: string
   private readonly migrationEnabled: boolean
   private readonly takeoverWindowMs: number
+  private readonly conditions: NetworkConditions | null
+  private readonly relayOnly: boolean
   private readonly handlers: RoomHandlers
   private readonly options: RoomOptions
   private readonly maxPlayers: number
@@ -114,6 +121,7 @@ export class RoomImpl implements Room {
   private readonly pendingLinks = new Map<TransportLink, ReturnType<typeof setTimeout>>()
   private readonly slotTimers = new Map<PlayerId, ReturnType<typeof setTimeout>>()
   private readonly pingSentAt = new Map<number, number>()
+  private readonly simulatedTimers = new Set<ReturnType<typeof setTimeout>>()
 
   private transport: Transport | null = null
   private transportGeneration = 0
@@ -138,6 +146,8 @@ export class RoomImpl implements Room {
     bytesReceived: 0,
     messagesSent: 0,
     messagesReceived: 0,
+    messagesDropped: 0,
+    epoch: 0,
     rttMs: null,
     peers: 1,
   }
@@ -158,6 +168,11 @@ export class RoomImpl implements Room {
       (typeof import.meta !== 'undefined' &&
         import.meta.env?.VITE_HOST_MIGRATION === 'true')
     this.takeoverWindowMs = options.takeoverWindowMs ?? 5000
+    this.conditions =
+      options.conditions === undefined
+        ? parseNetworkConditions()
+        : options.conditions
+    this.relayOnly = options.relayOnly ?? relayOnlyFromSearch()
     this.maxPlayers = Math.min(
       Math.max(options.maxPlayers ?? DEFAULT_MAX_PLAYERS, 2),
       6,
@@ -220,7 +235,7 @@ export class RoomImpl implements Room {
   }
 
   get stats(): RoomStats {
-    return { ...this.statsData, peers: this.players.length }
+    return { ...this.statsData, epoch: this.epoch, peers: this.players.length }
   }
 
   start(): void {
@@ -306,7 +321,11 @@ export class RoomImpl implements Room {
       const peerId = this.isHost
         ? hostPeerId(this.game, this._code)
         : clientPeerId(this.game, this._code, this._myId)
-      this.transport = factory(peerId, { iceServers, signaling })
+      this.transport = factory(peerId, {
+        iceServers,
+        signaling,
+        relayOnly: this.relayOnly,
+      })
       this.transport.on((event) => this.handleTransportEvent(event))
     } catch (error) {
       if (generation !== this.transportGeneration) return
@@ -1041,6 +1060,39 @@ export class RoomImpl implements Room {
 
   private sendEnvelope(link: TransportLink, envelope: Envelope): boolean {
     if (!link.open) return false
+    const conditions = this.conditions
+    if (!conditions || envelope.k !== 'app') {
+      return this.transmit(link, envelope)
+    }
+
+    if (conditions.lossPercent > 0 && Math.random() * 100 < conditions.lossPercent) {
+      this.statsData.messagesDropped += 1
+      return false
+    }
+
+    const jitter =
+      conditions.jitterMs > 0
+        ? (Math.random() * 2 - 1) * conditions.jitterMs
+        : 0
+    const delay = Math.max(0, Math.round(conditions.lagMs + jitter))
+    if (delay === 0) return this.transmit(link, envelope)
+
+    const timer = setTimeout(() => {
+      this.simulatedTimers.delete(timer)
+      if (!this.closed && link.open) this.transmit(link, envelope)
+    }, delay)
+    this.simulatedTimers.add(timer)
+    return true
+  }
+
+  private shouldSimulate(): boolean {
+    // Only in development builds: `?lag=` in production could otherwise be
+    // used to make an opponent look broken, and it is a debugging aid.
+    return typeof import.meta !== 'undefined' && Boolean(import.meta.env?.DEV)
+  }
+
+  private transmit(link: TransportLink, envelope: Envelope): boolean {
+    if (!link.open) return false
     try {
       link.send(envelope)
       this.statsData.bytesSent += envelopeSize(envelope)
@@ -1115,6 +1167,8 @@ export class RoomImpl implements Room {
     this.clearTakeoverTimer()
     for (const timer of this.pendingLinks.values()) clearTimeout(timer)
     this.pendingLinks.clear()
+    for (const timer of this.simulatedTimers) clearTimeout(timer)
+    this.simulatedTimers.clear()
     for (const timer of this.slotTimers.values()) clearTimeout(timer)
     this.slotTimers.clear()
     this.linkOwners.clear()
