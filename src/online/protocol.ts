@@ -1,43 +1,140 @@
 import { clamp } from '../engine/math'
-import type { SteerMode } from '../engine/types'
-import type { PlayerId } from '../net/types'
 import type {
-  BulletState,
-  MatchPhase,
-  MatchPlayer,
-  PlayerInput,
-  PlayerSlot,
-  TankState,
-} from '../sim/arena'
-import { MAX_PLAYERS } from '../sim/arena'
-import { ARENA_HEIGHT, ARENA_WIDTH } from '../sim/map'
+  PickupKind,
+  SkinId,
+  SfxName,
+  SteerMode,
+  Tank,
+  WeaponId,
+} from '../engine/types'
+import { WEAPON_ORDER } from '../data/weapons'
+import type { PlayerId } from '../net/types'
+import type { OnlineMatch, OnlinePlayer } from './worldSim'
+import { ONLINE_MAX_HUMANS } from './worldSim'
 
-export const PROTOCOL_VERSION = 3
+export const PROTOCOL_VERSION = 4
+
+const WEAPON_IDS = new Set<string>(WEAPON_ORDER)
+const PICKUP_IDS = new Set<string>(['health', 'armor', 'damage', 'speed', 'ammo', 'shield'])
+const SKIN_IDS = new Set<string>([
+  'field',
+  'desert',
+  'arctic',
+  'urban',
+  'crimson',
+  'void',
+  'toxic',
+  'gold',
+])
 
 export interface StartMessage {
   t: 'start'
   v: typeof PROTOCOL_VERSION
-  players: MatchPlayer[]
-  wins?: Record<PlayerId, number>
+  players: OnlinePlayer[]
+  mapId: string
+  seed: number
 }
 
-export interface InputMessage extends PlayerInput {
+export interface InputMessage {
   t: 'input'
   v: typeof PROTOCOL_VERSION
+  seq: number
+  moveX: number
+  moveY: number
+  fire: boolean
+  aimX: number
+  aimY: number
+  steerMode: SteerMode
+  turretTurn: number
+  overdrive: boolean
+  cycle: number
+  selectWeapon: WeaponId | null
+}
+
+export interface NetTank {
+  id: number
+  playerIndex: number | null
+  isBot: boolean
+  name: string
+  team: number
+  x: number
+  y: number
+  vx: number
+  vy: number
+  hullAngle: number
+  turretAngle: number
+  hp: number
+  maxHp: number
+  alive: boolean
+  weapon: WeaponId
+  weapons: WeaponId[]
+  /** -1 means unlimited ammo. */
+  ammo: Record<WeaponId, number>
+  color: string
+  skin: SkinId | null
+  cooldown: number
+  recoil: number
+  hitFlash: number
+  spawnProtection: number
+  shield: number
+  overdriveCooldown: number
+  kills: number
+  deaths: number
+  respawnAt: number | null
+  radius: number
+  trackPhase: number
+  damageBoost: number
+  speedBoost: number
+  armorBoost: number
+}
+
+export interface NetProjectile {
+  id: number
+  ownerId: number
+  team: number
+  weapon: WeaponId
+  x: number
+  y: number
+  vx: number
+  vy: number
+  radius: number
+  color: string
+}
+
+export interface NetPickup {
+  id: number
+  kind: PickupKind
+  x: number
+  y: number
+  bob: number
+  life: number
+  alive: boolean
+}
+
+export interface NetObstacle {
+  id: number
+  /** -1 means indestructible. */
+  hp: number
+  alive: boolean
 }
 
 export interface SnapshotMessage {
   t: 'snap'
   v: typeof PROTOCOL_VERSION
   tick: number
-  /** Highest input sequence the host has processed, per player. */
   ack: Record<PlayerId, number>
-  phase: MatchPhase
+  time: number
   countdown: number
-  winner: PlayerId | null
-  matchWinner: PlayerId | null
-  players: PlayerSlot[]
-  bullets: BulletState[]
+  message: string
+  messageTimer: number
+  finished: boolean
+  winnerName: string
+  winnerPlayerId: PlayerId | null
+  sfx: SfxName[]
+  tanks: NetTank[]
+  projectiles: NetProjectile[]
+  pickups: NetPickup[]
+  obstacles: NetObstacle[]
 }
 
 export interface RematchMessage {
@@ -45,13 +142,11 @@ export interface RematchMessage {
   v: typeof PROTOCOL_VERSION
 }
 
-/** Host returns everyone to the lobby without closing the room. */
 export interface LobbyMessage {
   t: 'lobby'
   v: typeof PROTOCOL_VERSION
 }
 
-/** Host went to the background; clients freeze instead of dead-reckoning. */
 export interface PauseMessage {
   t: 'pause'
   v: typeof PROTOCOL_VERSION
@@ -62,42 +157,28 @@ export interface ResumeMessage {
   v: typeof PROTOCOL_VERSION
 }
 
-/**
- * Wire form of a snapshot. Player and bullet objects are flattened to arrays so
- * the repeated key names disappear from the ~20 Hz stream. The parser expands
- * both this and the object form, which keeps tests and debugging readable.
- */
+/** Compact wire snapshot. `parseNetMessage` expands it to `SnapshotMessage`. */
 export interface CompactSnapshot {
   t: 'snap'
   v: typeof PROTOCOL_VERSION
   tick: number
   ack: Record<PlayerId, number>
-  phase: MatchPhase
+  time: number
   countdown: number
-  winner: PlayerId | null
-  matchWinner: PlayerId | null
-  /** [id, name, color, wins, x, y, vx, vy, hull, turret, hp, alive, cooldown, muzzle, hitFlash] */
-  p: Array<
-    [
-      PlayerId,
-      string,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      number,
-      boolean,
-      number,
-      number,
-      number,
-    ]
-  >
-  /** [id, owner, x, y, vx, vy, life] */
-  b: Array<[string, PlayerId, number, number, number, number, number]>
+  message: string
+  messageTimer: number
+  finished: boolean
+  winnerName: string
+  winnerPlayerId: PlayerId | null
+  sfx: SfxName[]
+  /** Tank tuples; see `serializeSnapshotCompact`. */
+  k: unknown[][]
+  /** [id, ownerId, team, weapon, x, y, vx, vy, radius, color] */
+  p: unknown[][]
+  /** [id, kind, x, y, bob, life, alive] */
+  u: unknown[][]
+  /** Flat triples [id, hp, alive] */
+  o: number[]
 }
 
 export type NetMessage =
@@ -110,115 +191,210 @@ export type NetMessage =
   | ResumeMessage
 
 export function createStartMessage(
-  players: MatchPlayer[],
-  wins?: Record<PlayerId, number>,
+  players: OnlinePlayer[],
+  mapId: string,
+  seed: number,
 ): StartMessage {
   return {
     t: 'start',
     v: PROTOCOL_VERSION,
     players: players.map((player) => ({ ...player })),
-    wins: wins ? { ...wins } : undefined,
+    mapId,
+    seed,
+  }
+}
+
+function encodeAmmo(tank: Tank): number[] {
+  return WEAPON_ORDER.map((id) => {
+    const value = tank.ammo[id]
+    return Number.isFinite(value) ? value : -1
+  })
+}
+
+function encodeTank(tank: Tank): unknown[] {
+  return [
+    tank.id,
+    tank.playerIndex ?? -1,
+    tank.name,
+    Math.round(tank.x * 10) / 10,
+    Math.round(tank.y * 10) / 10,
+    Math.round(tank.vx * 10) / 10,
+    Math.round(tank.vy * 10) / 10,
+    Math.round(tank.hullAngle * 1000) / 1000,
+    Math.round(tank.turretAngle * 1000) / 1000,
+    Math.round(tank.hp * 10) / 10,
+    tank.maxHp,
+    tank.alive ? 1 : 0,
+    tank.weapon,
+    tank.weapons,
+    encodeAmmo(tank),
+    tank.color,
+    tank.skin,
+    tank.team,
+    Math.round(tank.cooldown * 100) / 100,
+    Math.round(tank.recoil * 10) / 10,
+    Math.round(tank.hitFlash * 100) / 100,
+    Math.round(tank.spawnProtection * 100) / 100,
+    Math.round(tank.shield * 100) / 100,
+    Math.round(tank.overdriveCooldown * 100) / 100,
+    tank.kills,
+    tank.deaths,
+    tank.respawnAt === null ? -1 : Math.round(tank.respawnAt * 100) / 100,
+    tank.radius,
+    Math.round(tank.trackPhase * 100) / 100,
+    Math.round(tank.damageBoost * 10) / 10,
+    Math.round(tank.speedBoost * 10) / 10,
+    Math.round(tank.armorBoost * 10) / 10,
+    tank.isBot ? 1 : 0,
+  ]
+}
+
+function decodeTank(row: unknown[]): NetTank {
+  const ammo = {} as Record<WeaponId, number>
+  const encodedAmmo = row[14] as number[]
+  WEAPON_ORDER.forEach((id, index) => {
+    ammo[id] = encodedAmmo[index] ?? 0
+  })
+  const respawnAt = row[26] as number
+  return {
+    id: row[0] as number,
+    playerIndex: (row[1] as number) < 0 ? null : (row[1] as number),
+    isBot: row[32] === 1,
+    name: row[2] as string,
+    x: row[3] as number,
+    y: row[4] as number,
+    vx: row[5] as number,
+    vy: row[6] as number,
+    hullAngle: row[7] as number,
+    turretAngle: row[8] as number,
+    hp: row[9] as number,
+    maxHp: row[10] as number,
+    alive: row[11] === 1,
+    weapon: row[12] as WeaponId,
+    weapons: (row[13] as WeaponId[]).slice(),
+    ammo,
+    color: row[15] as string,
+    skin: row[16] as SkinId | null,
+    team: row[17] as number,
+    cooldown: row[18] as number,
+    recoil: row[19] as number,
+    hitFlash: row[20] as number,
+    spawnProtection: row[21] as number,
+    shield: row[22] as number,
+    overdriveCooldown: row[23] as number,
+    kills: row[24] as number,
+    deaths: row[25] as number,
+    respawnAt: respawnAt < 0 ? null : respawnAt,
+    radius: row[27] as number,
+    trackPhase: row[28] as number,
+    damageBoost: row[29] as number,
+    speedBoost: row[30] as number,
+    armorBoost: row[31] as number,
   }
 }
 
 export function serializeSnapshot(
-  state: {
-    tick: number
-    phase: MatchPhase
-    countdown: number
-    winner: PlayerId | null
-    matchWinner: PlayerId | null
-    order: PlayerId[]
-    players: Record<PlayerId, PlayerSlot>
-    bullets: BulletState[]
-  },
+  match: OnlineMatch,
   ack: Record<PlayerId, number>,
 ): SnapshotMessage {
+  const w = match.world
   return {
     t: 'snap',
     v: PROTOCOL_VERSION,
-    tick: state.tick,
+    tick: match.tick,
     ack: { ...ack },
-    phase: state.phase,
-    countdown: state.countdown,
-    winner: state.winner,
-    matchWinner: state.matchWinner,
-    players: state.order
-      .map((id) => state.players[id])
-      .filter((slot): slot is PlayerSlot => Boolean(slot))
-      .map((slot) => ({ ...slot, tank: { ...slot.tank } })),
-    bullets: state.bullets.map((bullet) => ({ ...bullet })),
+    time: Math.round(w.time * 100) / 100,
+    countdown: Math.round(w.countdown * 100) / 100,
+    message: w.message,
+    messageTimer: Math.round(w.messageTimer * 100) / 100,
+    finished: match.finished,
+    winnerName: match.winnerName,
+    winnerPlayerId: match.winnerPlayerId,
+    sfx: match.sfx.slice(),
+    tanks: w.tanks.map((tank) => decodeTank(encodeTank(tank))),
+    projectiles: w.projectiles.map((p) => ({
+      id: p.id,
+      ownerId: p.ownerId,
+      team: p.team,
+      weapon: p.weapon,
+      x: Math.round(p.x * 10) / 10,
+      y: Math.round(p.y * 10) / 10,
+      vx: Math.round(p.vx * 10) / 10,
+      vy: Math.round(p.vy * 10) / 10,
+      radius: p.radius,
+      color: p.color,
+    })),
+    pickups: w.pickups.map((p) => ({
+      id: p.id,
+      kind: p.kind,
+      x: Math.round(p.x * 10) / 10,
+      y: Math.round(p.y * 10) / 10,
+      bob: Math.round(p.bob * 100) / 100,
+      life: Math.round(p.life * 10) / 10,
+      alive: p.alive,
+    })),
+    obstacles: w.obstacles.map((o) => ({
+      id: o.id,
+      hp: Number.isFinite(o.hp) ? Math.round(o.hp * 10) / 10 : -1,
+      alive: o.alive,
+    })),
   }
 }
 
-/** Compact snapshot for the wire; `parseNetMessage` expands it back. */
 export function serializeSnapshotCompact(
-  state: {
-    tick: number
-    phase: MatchPhase
-    countdown: number
-    winner: PlayerId | null
-    matchWinner: PlayerId | null
-    order: PlayerId[]
-    players: Record<PlayerId, PlayerSlot>
-    bullets: BulletState[]
-  },
+  match: OnlineMatch,
   ack: Record<PlayerId, number>,
 ): CompactSnapshot {
+  const w = match.world
+  const obstacles: number[] = []
+  for (const o of w.obstacles) {
+    obstacles.push(
+      o.id,
+      Number.isFinite(o.hp) ? Math.round(o.hp * 10) / 10 : -1,
+      o.alive ? 1 : 0,
+    )
+  }
   return {
     t: 'snap',
     v: PROTOCOL_VERSION,
-    tick: state.tick,
+    tick: match.tick,
     ack: { ...ack },
-    phase: state.phase,
-    countdown: state.countdown,
-    winner: state.winner,
-    matchWinner: state.matchWinner,
-    p: state.order
-      .map((id) => state.players[id])
-      .filter((slot): slot is PlayerSlot => Boolean(slot))
-      .map((slot) => [
-        slot.id,
-        slot.name,
-        slot.color,
-        slot.wins,
-        slot.tank.x,
-        slot.tank.y,
-        slot.tank.vx,
-        slot.tank.vy,
-        slot.tank.hullAngle,
-        slot.tank.turretAngle,
-        slot.tank.hp,
-        slot.tank.alive,
-        slot.tank.cooldown,
-        slot.tank.muzzle,
-        slot.tank.hitFlash,
-      ]),
-    b: state.bullets.map((bullet) => [
-      bullet.id,
-      bullet.owner,
-      bullet.x,
-      bullet.y,
-      bullet.vx,
-      bullet.vy,
-      bullet.life,
+    time: Math.round(w.time * 100) / 100,
+    countdown: Math.round(w.countdown * 100) / 100,
+    message: w.message,
+    messageTimer: Math.round(w.messageTimer * 100) / 100,
+    finished: match.finished,
+    winnerName: match.winnerName,
+    winnerPlayerId: match.winnerPlayerId,
+    sfx: match.sfx.slice(),
+    k: w.tanks.map(encodeTank),
+    p: w.projectiles.map((p) => [
+      p.id,
+      p.ownerId,
+      p.team,
+      p.weapon,
+      Math.round(p.x * 10) / 10,
+      Math.round(p.y * 10) / 10,
+      Math.round(p.vx * 10) / 10,
+      Math.round(p.vy * 10) / 10,
+      p.radius,
+      p.color,
     ]),
+    u: w.pickups.map((p) => [
+      p.id,
+      p.kind,
+      Math.round(p.x * 10) / 10,
+      Math.round(p.y * 10) / 10,
+      Math.round(p.bob * 100) / 100,
+      Math.round(p.life * 10) / 10,
+      p.alive ? 1 : 0,
+    ]),
+    o: obstacles,
   }
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null
-
-const isPhase = (value: unknown): value is MatchPhase =>
-  value === 'countdown' ||
-  value === 'playing' ||
-  value === 'roundOver' ||
-  value === 'matchOver'
-
-const isSteerMode = (value: unknown): value is SteerMode =>
-  value === 'assisted' || value === 'tank'
-
-const isBool = (value: unknown): value is boolean => typeof value === 'boolean'
 
 const finite = (value: unknown): value is number =>
   typeof value === 'number' && Number.isFinite(value)
@@ -229,8 +405,7 @@ const inRange = (value: unknown, min: number, max: number): value is number =>
 const integer = (value: unknown, min: number, max: number): value is number =>
   typeof value === 'number' && Number.isInteger(value) && value >= min && value <= max
 
-const angle = (value: unknown): value is number =>
-  finite(value) && value >= -Math.PI * 8 && value <= Math.PI * 8
+const isBool = (value: unknown): value is boolean => typeof value === 'boolean'
 
 const isPlayerId = (value: unknown): value is PlayerId =>
   typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_-]{2,63}$/.test(value)
@@ -238,84 +413,11 @@ const isPlayerId = (value: unknown): value is PlayerId =>
 const isName = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= 24
 
-function parseTank(value: unknown): TankState | null {
-  if (!isRecord(value)) return null
-  if (
-    !inRange(value.x, -20, ARENA_WIDTH + 20) ||
-    !inRange(value.y, -20, ARENA_HEIGHT + 20) ||
-    !inRange(value.vx, -2000, 2000) ||
-    !inRange(value.vy, -2000, 2000) ||
-    !angle(value.hullAngle) ||
-    !angle(value.turretAngle) ||
-    !inRange(value.hp, 0, 1000) ||
-    !isBool(value.alive) ||
-    !inRange(value.cooldown, 0, 10) ||
-    !inRange(value.muzzle, 0, 1) ||
-    !inRange(value.hitFlash, 0, 1)
-  ) {
-    return null
-  }
-  return {
-    x: value.x,
-    y: value.y,
-    vx: value.vx,
-    vy: value.vy,
-    hullAngle: value.hullAngle,
-    turretAngle: value.turretAngle,
-    hp: value.hp,
-    alive: value.alive,
-    cooldown: value.cooldown,
-    muzzle: value.muzzle,
-    hitFlash: value.hitFlash,
-  }
-}
+const isWeapon = (value: unknown): value is WeaponId =>
+  typeof value === 'string' && WEAPON_IDS.has(value)
 
-function parseSlot(value: unknown): PlayerSlot | null {
-  if (!isRecord(value)) return null
-  if (
-    !isPlayerId(value.id) ||
-    !isName(value.name) ||
-    !integer(value.color, 0, 7) ||
-    !integer(value.wins, 0, 9999)
-  ) {
-    return null
-  }
-  const tank = parseTank(value.tank)
-  if (!tank) return null
-  return {
-    id: value.id,
-    name: value.name,
-    color: value.color,
-    wins: value.wins,
-    tank,
-  }
-}
-
-function parseBullet(value: unknown): BulletState | null {
-  if (!isRecord(value)) return null
-  if (
-    typeof value.id !== 'string' ||
-    value.id.length < 1 ||
-    value.id.length > 64 ||
-    !isPlayerId(value.owner) ||
-    !inRange(value.x, -50, ARENA_WIDTH + 50) ||
-    !inRange(value.y, -50, ARENA_HEIGHT + 50) ||
-    !inRange(value.vx, -2000, 2000) ||
-    !inRange(value.vy, -2000, 2000) ||
-    !inRange(value.life, 0, 10)
-  ) {
-    return null
-  }
-  return {
-    id: value.id,
-    owner: value.owner,
-    x: value.x,
-    y: value.y,
-    vx: value.vx,
-    vy: value.vy,
-    life: value.life,
-  }
-}
+const isSteer = (value: unknown): value is SteerMode =>
+  value === 'assisted' || value === 'tank'
 
 function parseAck(value: unknown): Record<PlayerId, number> | null {
   if (!isRecord(value)) return null
@@ -329,80 +431,248 @@ function parseAck(value: unknown): Record<PlayerId, number> | null {
   return ack
 }
 
-function parsePlayers(value: unknown, min: number): PlayerSlot[] | null {
-  if (!Array.isArray(value) || value.length < min || value.length > MAX_PLAYERS) {
+function parseTankRow(row: unknown): NetTank | null {
+  if (!Array.isArray(row) || row.length !== 33) return null
+  if (!integer(row[0], 0, 100000)) return null
+  if (!integer(row[1], -1, 8)) return null
+  if (!isName(row[2])) return null
+  for (let i = 3; i <= 10; i++) {
+    if (!finite(row[i])) return null
+  }
+  if (row[11] !== 0 && row[11] !== 1) return null
+  if (!isWeapon(row[12])) return null
+  if (!Array.isArray(row[13]) || row[13].length > 12 || !row[13].every(isWeapon)) return null
+  if (!Array.isArray(row[14]) || row[14].length !== WEAPON_ORDER.length) return null
+  if (!row[14].every((n) => finite(n) && n >= -1 && n <= 1_000_000)) return null
+  if (typeof row[15] !== 'string' || row[15].length > 32) return null
+  if (!(row[16] === null || (typeof row[16] === 'string' && SKIN_IDS.has(row[16])))) {
     return null
   }
-  const players: PlayerSlot[] = []
-  const seen = new Set<PlayerId>()
-  for (const item of value) {
-    const slot = parseSlot(item)
-    if (!slot || seen.has(slot.id)) return null
-    seen.add(slot.id)
-    players.push(slot)
+  if (!integer(row[17], 0, 1000)) return null
+  for (let i = 18; i <= 25; i++) {
+    if (!finite(row[i])) return null
   }
-  return players
+  if (!finite(row[26]) || (row[26] as number) < -1) return null
+  for (let i = 27; i <= 31; i++) {
+    if (!finite(row[i])) return null
+  }
+  if (row[32] !== 0 && row[32] !== 1) return null
+  return decodeTank(row)
 }
 
-/**
- * Expand the compact array form into the object form so both wire shapes share
- * one validation path. Returns null if the compact arrays are malformed.
- */
+function parseNetTank(value: unknown): NetTank | null {
+  if (!isRecord(value)) return null
+  const weapons = value.weapons
+  if (!Array.isArray(weapons) || !weapons.every(isWeapon)) return null
+  if (!isRecord(value.ammo)) return null
+  const ammo = {} as Record<WeaponId, number>
+  for (const id of WEAPON_ORDER) {
+    const amount = value.ammo[id]
+    if (!finite(amount) || amount < -1) return null
+    ammo[id] = amount
+  }
+  if (
+    !integer(value.id, 0, 100000) ||
+    !(value.playerIndex === null || integer(value.playerIndex, 0, 8)) ||
+    !isBool(value.isBot) ||
+    !isName(value.name) ||
+    !integer(value.team, 0, 1000) ||
+    !finite(value.x) ||
+    !finite(value.y) ||
+    !finite(value.vx) ||
+    !finite(value.vy) ||
+    !finite(value.hullAngle) ||
+    !finite(value.turretAngle) ||
+    !finite(value.hp) ||
+    !finite(value.maxHp) ||
+    !isBool(value.alive) ||
+    !isWeapon(value.weapon) ||
+    typeof value.color !== 'string' ||
+    value.color.length > 32 ||
+    !(value.skin === null || (typeof value.skin === 'string' && SKIN_IDS.has(value.skin)))
+  ) {
+    return null
+  }
+  const numbers = [
+    'cooldown',
+    'recoil',
+    'hitFlash',
+    'spawnProtection',
+    'shield',
+    'overdriveCooldown',
+    'kills',
+    'deaths',
+    'radius',
+    'trackPhase',
+    'damageBoost',
+    'speedBoost',
+    'armorBoost',
+  ] as const
+  for (const key of numbers) {
+    if (!finite(value[key])) return null
+  }
+  if (!(value.respawnAt === null || finite(value.respawnAt))) return null
+  // Every field above is validated; copy the typed shape.
+  const t = value as Record<string, any>
+  return {
+    id: t.id,
+    playerIndex: t.playerIndex,
+    isBot: t.isBot,
+    name: t.name,
+    team: t.team,
+    x: t.x,
+    y: t.y,
+    vx: t.vx,
+    vy: t.vy,
+    hullAngle: t.hullAngle,
+    turretAngle: t.turretAngle,
+    hp: t.hp,
+    maxHp: t.maxHp,
+    alive: t.alive,
+    weapon: t.weapon,
+    weapons: weapons.slice() as WeaponId[],
+    ammo,
+    color: t.color,
+    skin: t.skin as SkinId | null,
+    cooldown: t.cooldown,
+    recoil: t.recoil,
+    hitFlash: t.hitFlash,
+    spawnProtection: t.spawnProtection,
+    shield: t.shield,
+    overdriveCooldown: t.overdriveCooldown,
+    kills: t.kills,
+    deaths: t.deaths,
+    respawnAt: t.respawnAt,
+    radius: t.radius,
+    trackPhase: t.trackPhase,
+    damageBoost: t.damageBoost,
+    speedBoost: t.speedBoost,
+    armorBoost: t.armorBoost,
+  }
+}
+
+function parseNetProjectile(value: unknown): NetProjectile | null {
+  if (!isRecord(value)) return null
+  if (
+    !integer(value.id, 0, 100000) ||
+    !integer(value.ownerId, 0, 100000) ||
+    !integer(value.team, 0, 1000) ||
+    !isWeapon(value.weapon) ||
+    !finite(value.x) ||
+    !finite(value.y) ||
+    !finite(value.vx) ||
+    !finite(value.vy) ||
+    !finite(value.radius) ||
+    typeof value.color !== 'string' ||
+    value.color.length > 32
+  ) {
+    return null
+  }
+  return {
+    id: value.id,
+    ownerId: value.ownerId,
+    team: value.team,
+    weapon: value.weapon,
+    x: value.x,
+    y: value.y,
+    vx: value.vx,
+    vy: value.vy,
+    radius: value.radius,
+    color: value.color,
+  }
+}
+
+function parseNetPickup(value: unknown): NetPickup | null {
+  if (!isRecord(value)) return null
+  if (
+    !integer(value.id, 0, 100000) ||
+    typeof value.kind !== 'string' ||
+    !PICKUP_IDS.has(value.kind) ||
+    !finite(value.x) ||
+    !finite(value.y) ||
+    !finite(value.bob) ||
+    !finite(value.life) ||
+    !isBool(value.alive)
+  ) {
+    return null
+  }
+  return {
+    id: value.id,
+    kind: value.kind as PickupKind,
+    x: value.x,
+    y: value.y,
+    bob: value.bob,
+    life: value.life,
+    alive: value.alive,
+  }
+}
+
+function parseNetObstacle(value: unknown): NetObstacle | null {
+  if (!isRecord(value)) return null
+  if (!integer(value.id, 0, 100000) || !finite(value.hp) || !isBool(value.alive)) {
+    return null
+  }
+  return { id: value.id, hp: value.hp, alive: value.alive }
+}
+
+function parseSfx(value: unknown): SfxName[] | null {
+  if (!Array.isArray(value) || value.length > 32) return null
+  const names: SfxName[] = []
+  for (const item of value) {
+    if (typeof item !== 'string' || item.length > 24) return null
+    names.push(item as SfxName)
+  }
+  return names
+}
+
 function expandCompact(
   msg: Record<string, unknown>,
 ): Record<string, unknown> | null {
-  if (!Array.isArray(msg.p) && !Array.isArray(msg.b)) return msg
-  if (!Array.isArray(msg.p) || !Array.isArray(msg.b)) return null
-
-  const players: unknown[] = []
+  if (!Array.isArray(msg.k) && !Array.isArray(msg.p)) return msg
+  if (!Array.isArray(msg.k) || !Array.isArray(msg.p) || !Array.isArray(msg.u)) {
+    return null
+  }
+  if (!Array.isArray(msg.o) || msg.o.length % 3 !== 0) return null
+  const tanks: unknown[] = []
+  for (const row of msg.k) {
+    const tank = parseTankRow(row)
+    if (!tank) return null
+    tanks.push(tank)
+  }
+  const projectiles: unknown[] = []
   for (const row of msg.p) {
-    if (!Array.isArray(row) || row.length !== 15) return null
-    const [
-      id,
-      name,
-      color,
-      wins,
-      x,
-      y,
-      vx,
-      vy,
-      hullAngle,
-      turretAngle,
-      hp,
-      alive,
-      cooldown,
-      muzzle,
-      hitFlash,
-    ] = row
-    players.push({
-      id,
-      name,
-      color,
-      wins,
-      tank: {
-        x,
-        y,
-        vx,
-        vy,
-        hullAngle,
-        turretAngle,
-        hp,
-        alive,
-        cooldown,
-        muzzle,
-        hitFlash,
-      },
+    if (!Array.isArray(row) || row.length !== 10) return null
+    projectiles.push({
+      id: row[0],
+      ownerId: row[1],
+      team: row[2],
+      weapon: row[3],
+      x: row[4],
+      y: row[5],
+      vx: row[6],
+      vy: row[7],
+      radius: row[8],
+      color: row[9],
     })
   }
-
-  const bullets: unknown[] = []
-  for (const row of msg.b) {
+  const pickups: unknown[] = []
+  for (const row of msg.u) {
     if (!Array.isArray(row) || row.length !== 7) return null
-    const [id, owner, x, y, vx, vy, life] = row
-    bullets.push({ id, owner, x, y, vx, vy, life })
+    pickups.push({
+      id: row[0],
+      kind: row[1],
+      x: row[2],
+      y: row[3],
+      bob: row[4],
+      life: row[5],
+      alive: row[6] === 1,
+    })
   }
-
-  return { ...msg, players, bullets }
+  const obstacles: unknown[] = []
+  for (let i = 0; i < msg.o.length; i += 3) {
+    obstacles.push({ id: msg.o[i], hp: msg.o[i + 1], alive: msg.o[i + 2] === 1 })
+  }
+  return { ...msg, tanks, projectiles, pickups, obstacles }
 }
 
 function parseSnapshot(input: Record<string, unknown>): SnapshotMessage | null {
@@ -410,39 +680,66 @@ function parseSnapshot(input: Record<string, unknown>): SnapshotMessage | null {
   if (!msg) return null
   if (
     !integer(msg.tick, 0, Number.MAX_SAFE_INTEGER) ||
-    !isPhase(msg.phase) ||
+    !finite(msg.time) ||
     !inRange(msg.countdown, 0, 10) ||
-    !(msg.winner === null || isPlayerId(msg.winner)) ||
-    !(msg.matchWinner === null || isPlayerId(msg.matchWinner))
+    typeof msg.message !== 'string' ||
+    msg.message.length > 64 ||
+    !finite(msg.messageTimer) ||
+    !isBool(msg.finished) ||
+    typeof msg.winnerName !== 'string' ||
+    msg.winnerName.length > 24 ||
+    !(msg.winnerPlayerId === null || isPlayerId(msg.winnerPlayerId))
   ) {
     return null
   }
   const ack = parseAck(msg.ack)
-  const players = parsePlayers(msg.players, 1)
-  if (!ack || !players) return null
-  const ids = new Set(players.map((player) => player.id))
-  if (msg.winner !== null && !ids.has(msg.winner)) return null
-  if (msg.matchWinner !== null && !ids.has(msg.matchWinner)) return null
-
-  if (!Array.isArray(msg.bullets) || msg.bullets.length > 96) return null
-  const bullets: BulletState[] = []
-  for (const item of msg.bullets) {
-    const bullet = parseBullet(item)
-    if (!bullet || !ids.has(bullet.owner)) return null
-    bullets.push(bullet)
+  const sfx = parseSfx(msg.sfx)
+  if (!ack || !sfx) return null
+  if (!Array.isArray(msg.tanks) || msg.tanks.length > 16) return null
+  const tanks: NetTank[] = []
+  for (const item of msg.tanks) {
+    const tank = parseNetTank(item)
+    if (!tank) return null
+    tanks.push(tank)
   }
-
+  if (!Array.isArray(msg.projectiles) || msg.projectiles.length > 128) return null
+  const projectiles: NetProjectile[] = []
+  for (const item of msg.projectiles) {
+    const projectile = parseNetProjectile(item)
+    if (!projectile) return null
+    projectiles.push(projectile)
+  }
+  if (!Array.isArray(msg.pickups) || msg.pickups.length > 32) return null
+  const pickups: NetPickup[] = []
+  for (const item of msg.pickups) {
+    const pickup = parseNetPickup(item)
+    if (!pickup) return null
+    pickups.push(pickup)
+  }
+  if (!Array.isArray(msg.obstacles) || msg.obstacles.length > 400) return null
+  const obstacles: NetObstacle[] = []
+  for (const item of msg.obstacles) {
+    const obstacle = parseNetObstacle(item)
+    if (!obstacle) return null
+    obstacles.push(obstacle)
+  }
   return {
     t: 'snap',
     v: PROTOCOL_VERSION,
     tick: msg.tick,
     ack,
-    phase: msg.phase,
+    time: msg.time,
     countdown: msg.countdown,
-    winner: msg.winner,
-    matchWinner: msg.matchWinner,
-    players,
-    bullets,
+    message: msg.message,
+    messageTimer: msg.messageTimer,
+    finished: msg.finished,
+    winnerName: msg.winnerName,
+    winnerPlayerId: msg.winnerPlayerId,
+    sfx,
+    tanks,
+    projectiles,
+    pickups,
+    obstacles,
   }
 }
 
@@ -454,8 +751,11 @@ function parseInput(msg: Record<string, unknown>): InputMessage | null {
     !isBool(msg.fire) ||
     !finite(msg.aimX) ||
     !finite(msg.aimY) ||
-    !isSteerMode(msg.steerMode) ||
-    !finite(msg.turretTurn)
+    !isSteer(msg.steerMode) ||
+    !finite(msg.turretTurn) ||
+    !isBool(msg.overdrive) ||
+    !finite(msg.cycle) ||
+    !(msg.selectWeapon === null || isWeapon(msg.selectWeapon))
   ) {
     return null
   }
@@ -470,14 +770,21 @@ function parseInput(msg: Record<string, unknown>): InputMessage | null {
     aimY: clamp(msg.aimY, -10000, 10000),
     steerMode: msg.steerMode,
     turretTurn: clamp(msg.turretTurn, -1, 1),
+    overdrive: msg.overdrive,
+    cycle: clamp(msg.cycle, -1, 1),
+    selectWeapon: msg.selectWeapon,
   }
 }
 
 function parseStart(msg: Record<string, unknown>): StartMessage | null {
-  if (!Array.isArray(msg.players) || msg.players.length < 2 || msg.players.length > MAX_PLAYERS) {
+  if (
+    !Array.isArray(msg.players) ||
+    msg.players.length < 2 ||
+    msg.players.length > ONLINE_MAX_HUMANS
+  ) {
     return null
   }
-  const players: MatchPlayer[] = []
+  const players: OnlinePlayer[] = []
   const seen = new Set<PlayerId>()
   for (const item of msg.players) {
     if (!isRecord(item) || !isPlayerId(item.id) || !isName(item.name)) return null
@@ -485,16 +792,17 @@ function parseStart(msg: Record<string, unknown>): StartMessage | null {
     seen.add(item.id)
     players.push({ id: item.id, name: item.name })
   }
-  let wins: Record<PlayerId, number> | undefined
-  if (msg.wins !== undefined) {
-    if (!isRecord(msg.wins)) return null
-    wins = {}
-    for (const [id, value] of Object.entries(msg.wins)) {
-      if (!isPlayerId(id) || !integer(value, 0, 9999)) return null
-      wins[id] = value
-    }
+  if (typeof msg.mapId !== 'string' || msg.mapId.length === 0 || msg.mapId.length > 40) {
+    return null
   }
-  return { t: 'start', v: PROTOCOL_VERSION, players, wins }
+  if (!finite(msg.seed)) return null
+  return {
+    t: 'start',
+    v: PROTOCOL_VERSION,
+    players,
+    mapId: msg.mapId,
+    seed: msg.seed,
+  }
 }
 
 /** Parse and validate an untrusted application payload. */

@@ -17,6 +17,8 @@ import { prefersTouch } from '../settings'
 import type { Settings } from '../settings'
 import { NetDebugOverlay } from './NetDebugOverlay'
 import { TouchControls } from './TouchControls'
+import { Hud } from './Hud'
+import { ONLINE_TARGET_KILLS } from '../online/worldSim'
 
 interface Props {
   onBack: () => void
@@ -260,16 +262,8 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
     onBack()
   }
 
-  const roundInfo = match.roundOver
-  const matchOver = roundInfo?.matchWinner != null
-  const decidingWinner = roundInfo
-    ? (matchOver ? roundInfo.matchWinner : roundInfo.winner)
-    : null
-  const localWon = decidingWinner === room.myId
-  const names = new Map<PlayerId, string>()
-  for (const player of match.matchPlayers) names.set(player.id, player.name)
-  const nameFor = (id: PlayerId | null): string =>
-    (id && names.get(id)) || 'A player'
+  const matchOver = match.matchOver
+  const localWon = matchOver?.localWon ?? false
 
   return (
     <div className="screen online-screen">
@@ -351,7 +345,18 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
               aria-label="Online tank arena"
             />
 
-            {touchEnabled && <TouchControls getInput={match.getInput} actions={false} />}
+            {match.hud && <Hud hud={match.hud} onPause={openLeaveConfirm} />}
+
+            {touchEnabled && <TouchControls getInput={match.getInput} />}
+
+            {!match.ready && (
+              <div className="overlay">
+                <div className="modal">
+                  <h1>Connecting…</h1>
+                  <p className="sub">Waiting for the host to send the arena.</p>
+                </div>
+              </div>
+            )}
 
             {room.phase === 'reconnecting' ? (
               <div className="online-banner">
@@ -377,7 +382,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
               </div>
             )}
 
-            {match.hostPaused && !roundInfo && (
+            {match.hostPaused && !matchOver && (
               <div className="overlay">
                 <div className="modal">
                   <h1>Match Paused</h1>
@@ -389,61 +394,46 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
               </div>
             )}
 
-            {roundInfo && (
+            {matchOver && (
               <div className="overlay">
                 <div className="modal">
                   <h1 className={localWon ? 'victory' : 'defeat'}>
-                    {matchOver
-                      ? localWon
-                        ? 'Match Won'
-                        : 'Match Lost'
-                      : localWon
-                        ? 'Round Won'
-                        : 'Round Lost'}
+                    {localWon ? 'Match Won' : 'Match Lost'}
                   </h1>
                   <p className="sub">
-                    {matchOver
-                      ? `${nameFor(roundInfo.matchWinner)} wins the match. First to three round wins.`
-                      : `${nameFor(roundInfo.winner)} wins the round. The next round starts automatically.`}
+                    {matchOver.winnerName} wins the match. First to {ONLINE_TARGET_KILLS}{' '}
+                    kills.
                   </p>
                   <div className="result-stats online-scoreboard">
-                    {match.matchPlayers.map((player) => (
+                    {matchOver.standings.map((player) => (
                       <div className="result-stat" key={player.id}>
                         <small>{player.name}</small>
-                        <strong>{roundInfo.wins[player.id] ?? 0}</strong>
+                        <strong>{player.kills}</strong>
                       </div>
                     ))}
                   </div>
-                  {matchOver && room.isHost && match.rematchRequested && (
+                  {room.isHost && match.rematchRequested && (
                     <p className="online-rematch-note">
                       A player has requested a rematch.
                     </p>
                   )}
-                  {matchOver && !room.isHost && match.rematchRequested && (
+                  {!room.isHost && match.rematchRequested && (
                     <p className="online-rematch-note">
                       Rematch requested. Waiting for the host…
                     </p>
                   )}
                   <div className="modal-actions">
-                    {matchOver ? (
-                      <button
-                        className="btn btn-primary"
-                        onClick={match.playAgain}
-                        disabled={!room.isHost && match.rematchRequested}
-                      >
-                        {room.isHost
-                          ? 'Rematch'
-                          : match.rematchRequested
-                            ? 'Rematch Requested'
-                            : 'Request Rematch'}
-                      </button>
-                    ) : room.isHost ? (
-                      <button className="btn btn-primary" onClick={match.playAgain}>
-                        Start Next Round
-                      </button>
-                    ) : (
-                      <span className="online-rematch-note">Next round starting…</span>
-                    )}
+                    <button
+                      className="btn btn-primary"
+                      onClick={match.playAgain}
+                      disabled={!room.isHost && match.rematchRequested}
+                    >
+                      {room.isHost
+                        ? 'Rematch'
+                        : match.rematchRequested
+                          ? 'Rematch Requested'
+                          : 'Request Rematch'}
+                    </button>
                     <button
                       className="btn btn-ghost"
                       onClick={() => {
@@ -481,7 +471,8 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
           <div className="online-game-footer">
             <span>
               <kbd>WASD</kbd> / left stick drive · mouse / right stick aim · click /{' '}
-              <kbd>Space</kbd> fire
+              <kbd>Space</kbd> fire · <kbd>1–7</kbd> weapons · <kbd>Tab</kbd> cycle ·{' '}
+              <kbd>Shift</kbd> overdrive
             </span>
             <span className="online-footer-hint">
               {touchEnabled ? 'Touch controls active' : 'Esc to leave'}
@@ -591,7 +582,10 @@ function OnlineLobby({
         <div className="online-rules">
           <div>
             <strong>2–4 players</strong>
-            <span>Last tank standing wins the round. First to three round wins takes the match.</span>
+            <span>
+              Free-for-all with bots, weapons, ammo and pickups. First to{' '}
+              {ONLINE_TARGET_KILLS} kills wins.
+            </span>
           </div>
           <div>
             <strong>Host authoritative</strong>

@@ -950,7 +950,13 @@ export class Renderer {
       ctx.fill()
       ctx.font = '700 9px ui-monospace, SFMono-Regular, Menlo, monospace'
       ctx.textAlign = 'center'
-      ctx.fillText(tank.playerIndex === 0 ? 'P1' : 'P2', -16, -42)
+      const marker =
+        tank.playerIndex === 0
+          ? 'P1'
+          : tank.playerIndex === 1
+            ? 'P2'
+            : tank.name.slice(0, 6).toUpperCase()
+      ctx.fillText(marker, -16, -42)
     }
 
     ctx.restore()
