@@ -48,7 +48,7 @@ interface BeforeInstallPromptEvent extends Event {
   userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
 }
 
-function levelOptions(level: LevelDef, progress: Progress): MatchOptions {
+function levelOptions(level: LevelDef, progress: Progress, players: 1 | 2 = 1): MatchOptions {
   return {
     mode: 'campaign',
     mapId: level.mapId,
@@ -58,7 +58,7 @@ function levelOptions(level: LevelDef, progress: Progress): MatchOptions {
     botCount: level.bots,
     waves: level.waves ?? 1,
     captureSeconds: level.captureSeconds ?? 20,
-    players: 1,
+    players,
     seed: randomSeed(),
     bossId: level.bossId,
     loadout: progressLoadout(progress),
@@ -124,7 +124,8 @@ export default function App() {
       ? CAMPAIGN.find((candidate) => candidate.id === screen.options.levelId)
       : undefined
     const nextLevel = level ? CAMPAIGN[level.index + 1] : undefined
-    const nextOptions = nextLevel ? levelOptions(nextLevel, progress) : undefined
+    const players = screen.options.players ?? 1
+    const nextOptions = nextLevel ? levelOptions(nextLevel, progress, players) : undefined
 
     return (
       <GameScreen
@@ -151,7 +152,9 @@ export default function App() {
         progress={progress}
         difficulty={progress.campaignDifficulty}
         onDifficultyChange={setCampaignDifficulty}
-        onStart={(level) => setScreen({ name: 'game', options: levelOptions(level, progress) })}
+        onStart={(level, players) =>
+          setScreen({ name: 'game', options: levelOptions(level, progress, players) })
+        }
         onBack={() => setScreen({ name: 'menu' })}
       />
     )

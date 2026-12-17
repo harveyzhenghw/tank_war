@@ -15,8 +15,8 @@ npm run build
 npm run lint
 ```
 
-Last recorded run: typecheck clean, **215 tests passed**, build clean, lint 0 errors
-(1 pre-existing warning in `src/react/GameScreen.tsx`).
+Last recorded run: typecheck clean, **209 tests passed**, build clean, lint 0 errors,
+0 warnings.
 
 Automated coverage relevant to online play:
 
@@ -25,7 +25,7 @@ Automated coverage relevant to online play:
 - `tests/net-simulate.test.ts` — `?lag` / `?jitter` / `?loss` parsing and clamping,
   `?relay`, `?debug`.
 - `tests/online-sim.test.ts` — 2–4 player arena simulation, compact snapshot round-trip,
-  projectile and round rules.
+  free-for-all/team/elimination rules, match settings validation, and view smoothing.
 - `tests/interpolation.test.ts` — snapshot buffering, interpolation and extrapolation caps.
 
 ## Setup
@@ -63,7 +63,10 @@ Automated coverage relevant to online play:
 
 ## Phase 3 — netcode smoothness
 
-- [ ] In the lobby, the scoreboard shows every player and correct round wins.
+- [ ] In the lobby, the host can switch mode, arena and target/round count; guests see the
+      chosen rules when the match starts.
+- [ ] Team deathmatch splits players into A/B and the HUD shows both team kill totals.
+- [ ] Elimination rounds award one win to the last tank standing and reset after the break.
 - [ ] Local movement feels immediate; remote tanks move smoothly rather than teleporting.
 - [ ] Open `?debug=1` and confirm outbound/inbound bytes per second are stable, not zero.
 - [ ] On `?lag=150&jitter=50`, the local tank still responds immediately, remote tanks lag

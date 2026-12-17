@@ -54,7 +54,7 @@ export function MainMenu({
     },
     {
       name: 'Online duel',
-      blurb: 'Host a room, share the code, up to four players. No server.',
+      blurb: 'Host a room and share the code. 1v1, 1v1v1 or 1v1v1v1. No server.',
       meta: '2–4',
       action: onOnline,
     },

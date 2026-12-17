@@ -18,7 +18,14 @@ import type { Settings } from '../settings'
 import { NetDebugOverlay } from './NetDebugOverlay'
 import { TouchControls } from './TouchControls'
 import { Hud } from './Hud'
-import { ONLINE_TARGET_KILLS } from '../online/worldSim'
+import {
+  DEFAULT_ONLINE_CONFIG,
+  ONLINE_MAPS,
+  ONLINE_MODE_LABEL,
+  onlineRules,
+  type OnlineConfig,
+  type OnlineMode,
+} from '../online/config'
 
 interface Props {
   onBack: () => void
@@ -90,6 +97,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   })
 
   const [joinCode, setJoinCode] = useState('')
+  const [config, setConfig] = useState<OnlineConfig>(DEFAULT_ONLINE_CONFIG)
   const [copied, setCopied] = useState<'code' | 'link' | null>(null)
   const [leaveConfirm, setLeaveConfirm] = useState(false)
   const [leaveTarget, setLeaveTarget] = useState<'lobby' | 'menu'>('lobby')
@@ -154,6 +162,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
     room: room.room,
     binds: settings.binds,
     steerMode: settings.steerMode,
+    config,
     onSfx: playSfx,
     onPause: openLeaveConfirm,
   })
@@ -271,7 +280,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
         <button className="btn btn-ghost btn-sm" onClick={exitToMenu}>
           ← Menu
         </button>
-        <h2>Online Battle</h2>
+        <h2>Online Duel</h2>
         <span className="spacer" />
         {inRoom && (
           <span className="online-pill">
@@ -300,7 +309,9 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
           inviteUrl={inviteUrl}
           error={room.error}
           joinCode={joinCode}
+          config={config}
           copied={copied}
+          onConfig={setConfig}
           onJoinCode={setJoinCode}
           onHost={room.host}
           onJoin={submitJoin}
@@ -322,9 +333,11 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
           dropped={dropped}
           myId={room.myId}
           isHost={room.isHost}
+          config={room.isHost ? config : match.matchConfig}
           copied={copied}
           reconnecting={room.phase === 'reconnecting'}
           switchingHost={switchingHost}
+          onConfig={room.isHost ? setConfig : undefined}
           onCopyCode={copyRoomCode}
           onCopyLink={copyInviteLink}
           onStart={match.startMatch}
@@ -401,14 +414,17 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
                     {localWon ? 'Match Won' : 'Match Lost'}
                   </h1>
                   <p className="sub">
-                    {matchOver.winnerName} wins the match. First to {ONLINE_TARGET_KILLS}{' '}
-                    kills.
+                    {matchOver.winnerName} wins. {onlineRules(match.matchConfig)}
                   </p>
                   <div className="result-stats online-scoreboard">
                     {matchOver.standings.map((player) => (
                       <div className="result-stat" key={player.id}>
                         <small>{player.name}</small>
-                        <strong>{player.kills}</strong>
+                        <strong>
+                          {match.matchConfig.mode === 'elimination'
+                            ? `${player.roundWins}W · ${player.kills}K`
+                            : `${player.kills}K / ${player.deaths}D`}
+                        </strong>
                       </div>
                     ))}
                   </div>
@@ -494,6 +510,83 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
   )
 }
 
+interface MatchSettingsProps {
+  config: OnlineConfig
+  onChange?: (config: OnlineConfig) => void
+}
+
+function MatchSettings({ config, onChange }: MatchSettingsProps) {
+  const modes: OnlineMode[] = ['deathmatch', 'team', 'elimination']
+  return (
+    <div className="online-settings">
+      <div className="field">
+        <span className="field-label">Mode</span>
+        <div className="seg">
+          {modes.map((mode) => (
+            <button
+              key={mode}
+              className={config.mode === mode ? 'active' : ''}
+              disabled={!onChange}
+              onClick={() => onChange?.({ ...config, mode })}
+            >
+              {ONLINE_MODE_LABEL[mode]}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="field">
+        <span className="field-label">Arena</span>
+        <select
+          value={config.mapId}
+          disabled={!onChange}
+          onChange={(event) => onChange?.({ ...config, mapId: event.target.value })}
+          style={{ width: '100%', padding: '8px', borderRadius: 6 }}
+        >
+          {ONLINE_MAPS.map((map) => (
+            <option key={map.id} value={map.id}>
+              {map.name}
+            </option>
+          ))}
+        </select>
+      </div>
+      {config.mode === 'elimination' ? (
+        <div className="field">
+          <span className="field-label">
+            Rounds to win <span style={{ color: 'var(--accent)' }}>{config.rounds}</span>
+          </span>
+          <input
+            type="range"
+            min={1}
+            max={5}
+            step={1}
+            value={config.rounds}
+            disabled={!onChange}
+            onChange={(event) => onChange?.({ ...config, rounds: Number(event.target.value) })}
+          />
+        </div>
+      ) : (
+        <div className="field">
+          <span className="field-label">
+            Kill target <span style={{ color: 'var(--accent)' }}>{config.targetKills}</span>
+          </span>
+          <input
+            type="range"
+            min={5}
+            max={20}
+            step={1}
+            value={config.targetKills}
+            disabled={!onChange}
+            onChange={(event) =>
+              onChange?.({ ...config, targetKills: Number(event.target.value) })
+            }
+          />
+        </div>
+      )}
+      <p className="online-small">{onlineRules(config)}</p>
+    </div>
+  )
+}
+
 interface LobbyProps {
   phase: RoomPhase
   isHost: boolean
@@ -501,7 +594,9 @@ interface LobbyProps {
   inviteUrl: string
   error: string | null
   joinCode: string
+  config: OnlineConfig
   copied: 'code' | 'link' | null
+  onConfig: (config: OnlineConfig) => void
   onJoinCode: (value: string) => void
   onHost: () => void
   onJoin: (event: FormEvent) => void
@@ -518,7 +613,9 @@ function OnlineLobby({
   inviteUrl,
   error,
   joinCode,
+  config,
   copied,
+  onConfig,
   onJoinCode,
   onHost,
   onJoin,
@@ -533,12 +630,13 @@ function OnlineLobby({
         <div className="two-col">
           <section className="panel online-panel">
             <div className="panel-title">Create a room</div>
-            <h3 className="online-heading">Host a battle</h3>
+            <h3 className="online-heading">Host a duel</h3>
             <p className="online-copy">
               Generate a short room code and send the invite link to up to three
               friends. Your browser becomes the match authority — no game server is
               involved.
             </p>
+            <MatchSettings config={config} onChange={onConfig} />
             <button className="btn btn-primary btn-lg" onClick={onHost}>
               Create Room (Host)
             </button>
@@ -583,8 +681,8 @@ function OnlineLobby({
           <div>
             <strong>2–4 players</strong>
             <span>
-              Free-for-all with bots, weapons, ammo and pickups. First to{' '}
-              {ONLINE_TARGET_KILLS} kills wins.
+              {ONLINE_MODE_LABEL[config.mode]} with weapons, ammo and pickups.{' '}
+              {onlineRules(config)}.
             </span>
           </div>
           <div>
@@ -660,9 +758,11 @@ interface ConnectedLobbyProps {
   dropped: readonly PlayerInfo[]
   myId: PlayerId
   isHost: boolean
+  config: OnlineConfig
   copied: 'code' | 'link' | null
   reconnecting: boolean
   switchingHost: boolean
+  onConfig?: (config: OnlineConfig) => void
   onCopyCode: () => void
   onCopyLink: () => void
   onStart: () => boolean
@@ -677,9 +777,11 @@ function ConnectedLobby({
   dropped,
   myId,
   isHost,
+  config,
   copied,
   reconnecting,
   switchingHost,
+  onConfig,
   onCopyCode,
   onCopyLink,
   onStart,
@@ -730,6 +832,8 @@ function ConnectedLobby({
             {inviteUrl}
           </p>
         )}
+
+        <MatchSettings config={config} onChange={isHost ? onConfig : undefined} />
 
         <div className="online-roster">
           {players.map((player) => (

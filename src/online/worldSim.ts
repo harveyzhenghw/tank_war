@@ -1,8 +1,8 @@
-import type { PlayerControls, SfxName, Tank, World } from '../engine/types'
+import type { MapDef, PlayerControls, SfxName, Tank, World } from '../engine/types'
 import { EMPTY_CONTROLS } from '../engine/types'
+import type { Vec2 } from '../engine/math'
 import type { HudSnapshot, PlayerHud, WeaponHud } from '../engine/api'
 import { getMap } from '../data/maps'
-import { DIFFICULTY } from '../data/balance'
 import { WEAPON_ORDER, startingAmmo } from '../data/weapons'
 import {
   addPickup,
@@ -11,7 +11,6 @@ import {
   pickBotSpawn,
   randomPickupKind,
   resetTank,
-  spawnBot,
   spawnPlayer,
 } from '../engine/world'
 import { applyControls, tickTank } from '../engine/systems/movement'
@@ -22,14 +21,22 @@ import { updatePickups } from '../engine/systems/pickups'
 import { ring, updateParticles } from '../engine/systems/particles'
 import { sampleBot } from '../engine/ai'
 import type { PlayerId } from '../net/types'
+import {
+  DEFAULT_ONLINE_CONFIG,
+  ONLINE_MODE_LABEL,
+  onlineRules,
+  type OnlineConfig,
+} from './config'
 
-/** Online matches use the same arena, bots and weapons as skirmish. */
-export const ONLINE_MAP_ID = 'downtown'
+/** Human-only online matches: 2–4 players, no bots. */
+export const ONLINE_MAP_ID = DEFAULT_ONLINE_CONFIG.mapId
 export const ONLINE_DIFFICULTY = 'normal'
-export const ONLINE_TARGET_KILLS = 10
-export const ONLINE_TOTAL_TANKS = 4
+export const ONLINE_TARGET_KILLS = DEFAULT_ONLINE_CONFIG.targetKills
 export const ONLINE_MAX_HUMANS = 4
 export const ONLINE_FIXED_STEP = 1 / 60
+
+const ROUND_BREAK = 3
+const COUNTDOWN = 2.5
 
 export interface OnlinePlayer {
   id: PlayerId
@@ -39,20 +46,39 @@ export interface OnlinePlayer {
 export interface OnlineMatch {
   world: World
   players: OnlinePlayer[]
+  config: OnlineConfig
   tick: number
+  round: number
+  roundDelay: number
+  roundWins: number[]
   finished: boolean
   winnerTankId: number | null
   winnerPlayerId: PlayerId | null
+  winnerTeam: number | null
   winnerName: string
-  /** Sound events raised since the last `takeSfx`. */
+  /** Sound events raised since the last snapshot. */
   sfx: SfxName[]
+}
+
+function spawnPointFor(map: MapDef, index: number): Vec2 {
+  if (index < map.playerSpawns.length) return map.playerSpawns[index]
+  return map.botSpawns[(index - map.playerSpawns.length) % map.botSpawns.length]
+}
+
+function teamFor(config: OnlineConfig, index: number): number {
+  return config.mode === 'team' ? index % 2 : 100 + index
+}
+
+function teamName(team: number): string {
+  return team === 0 ? 'Team A' : 'Team B'
 }
 
 export function createOnlineMatch(
   players: OnlinePlayer[],
   seed: number = Math.floor(Math.random() * 1_000_000_000),
+  config: OnlineConfig = DEFAULT_ONLINE_CONFIG,
 ): OnlineMatch {
-  const map = getMap(ONLINE_MAP_ID)
+  const map = getMap(config.mapId) ?? getMap(ONLINE_MAP_ID)
   const world = createWorld(map, {
     objective: 'deathmatch',
     difficulty: ONLINE_DIFFICULTY,
@@ -60,34 +86,23 @@ export function createOnlineMatch(
     waves: 1,
     captureSeconds: 20,
   })
-  world.respawn = true
+  const lives = config.mode === 'elimination'
+  world.respawn = !lives
   world.respawnDelay = 2.5
-  world.respawnPlayers = true
+  world.respawnPlayers = !lives
 
-  const spawns = map.playerSpawns
-  const botSpawns = map.botSpawns
-  players.slice(0, ONLINE_MAX_HUMANS).forEach((player, index) => {
-    const point =
-      index < spawns.length
-        ? spawns[index]
-        : botSpawns[(index - spawns.length) % botSpawns.length]
-    // Each human has its own team so everyone is hostile to everyone else.
+  const humans = players.slice(0, ONLINE_MAX_HUMANS)
+  humans.forEach((player, index) => {
     const tank = spawnPlayer(
       world,
       index,
-      point,
+      spawnPointFor(map, index),
       { weapons: WEAPON_ORDER, skin: null, boosters: [] },
-      100 + index,
+      teamFor(config, index),
     )
     tank.name = player.name
     tank.ammo = startingAmmo()
   })
-
-  const botCount = Math.max(0, ONLINE_TOTAL_TANKS - Math.min(players.length, ONLINE_MAX_HUMANS))
-  const profile = DIFFICULTY[ONLINE_DIFFICULTY]
-  for (let i = 0; i < botCount; i++) {
-    spawnBot(world, ONLINE_DIFFICULTY, pickBotSpawn(world, 220), profile, i)
-  }
 
   // Guarantee one repair and one ammo crate so every arena opens with recoverable resources.
   const guaranteed = ['health', 'ammo'] as const
@@ -96,16 +111,35 @@ export function createOnlineMatch(
     addPickup(world, kind, point.x, point.y)
   })
 
+  world.countdown = COUNTDOWN
+  world.message = ONLINE_MODE_LABEL[config.mode].toUpperCase()
+  world.messageTimer = 2
+
   return {
     world,
-    players: players.slice(0, ONLINE_MAX_HUMANS),
+    players: humans,
+    config,
     tick: 0,
+    round: 1,
+    roundDelay: 0,
+    roundWins: humans.map(() => 0),
     finished: false,
     winnerTankId: null,
     winnerPlayerId: null,
+    winnerTeam: null,
     winnerName: '',
     sfx: [],
   }
+}
+
+function startNextRound(match: OnlineMatch): void {
+  const w = match.world
+  w.projectiles = []
+  w.tanks.forEach((_, index) => {
+    const tank = w.tanks[index]
+    if (tank) resetTank(tank, spawnPointFor(w.map, index))
+  })
+  w.countdown = COUNTDOWN
 }
 
 /** Host-side fixed-step update using the main game engine systems. */
@@ -123,6 +157,14 @@ export function stepOnlineMatch(
   w.hitFlash = Math.max(0, w.hitFlash - step * 1.6)
   w.messageTimer = Math.max(0, w.messageTimer - step)
   if (w.messageTimer === 0) w.message = ''
+
+  if (match.roundDelay > 0) {
+    match.roundDelay = Math.max(0, match.roundDelay - step)
+    if (match.roundDelay === 0) startNextRound(match)
+    updateParticles(w, step)
+    collectSfx(match)
+    return
+  }
 
   if (w.countdown > 0) {
     w.countdown = Math.max(0, w.countdown - step)
@@ -178,7 +220,7 @@ function updatePickupSpawner(world: World, dt: number): void {
     const point = points[Math.floor(world.rng.next() * points.length)]
     if (!isPointFree(world, point.x, point.y, 22)) continue
     const occupied = world.pickups.some(
-      (p) => Math.hypot(p.x - point.x, p.y - point.y) < 26,
+      (p) => Math.hypot(p.x - point.x, point.y - point.y) < 26,
     )
     if (occupied) continue
     addPickup(world, randomPickupKind(world), point.x, point.y)
@@ -189,37 +231,104 @@ function updatePickupSpawner(world: World, dt: number): void {
 function updateRespawns(world: World): void {
   for (const tank of world.tanks) {
     if (tank.alive || tank.respawnAt === null || world.time < tank.respawnAt) continue
+    const index = tank.playerIndex
     const point =
-      tank.playerIndex !== null
-        ? world.map.playerSpawns[tank.playerIndex % world.map.playerSpawns.length]
+      index !== null
+        ? index < world.map.playerSpawns.length
+          ? world.map.playerSpawns[index]
+          : world.map.botSpawns[(index - world.map.playerSpawns.length) % world.map.botSpawns.length]
         : pickBotSpawn(world, 200)
     resetTank(tank, point)
     ring(world, tank.x, tank.y, 34, tank.color, 0.5)
   }
 }
 
+function awardRound(match: OnlineMatch, winner: Tank | null): void {
+  const w = match.world
+  if (winner && winner.playerIndex !== null) {
+    match.roundWins[winner.playerIndex] = (match.roundWins[winner.playerIndex] ?? 0) + 1
+  }
+  if (match.roundWins.some((wins) => wins >= match.config.rounds)) {
+    match.finished = true
+    if (winner) {
+      match.winnerTankId = winner.id
+      match.winnerPlayerId =
+        winner.playerIndex !== null ? match.players[winner.playerIndex]?.id ?? null : null
+      match.winnerName = winner.name
+      w.message = `${winner.name.toUpperCase()} WINS`
+    } else {
+      match.winnerName = 'Draw'
+      w.message = 'MATCH DRAWN'
+    }
+    w.messageTimer = 4
+    match.sfx.push('win')
+    return
+  }
+
+  match.round += 1
+  match.roundDelay = ROUND_BREAK
+  w.message = winner
+    ? `${winner.name.toUpperCase()} WINS ROUND ${match.round - 1}`
+    : 'ROUND DRAWN'
+  w.messageTimer = 2.5
+  match.sfx.push('wave')
+}
+
 function checkMatchEnd(match: OnlineMatch): void {
   if (match.finished) return
-  const winner = match.world.tanks.find((tank) => tank.kills >= ONLINE_TARGET_KILLS)
+  const w = match.world
+  const target = match.config.targetKills
+
+  if (match.config.mode === 'elimination') {
+    const alive = w.tanks.filter((tank) => tank.alive)
+    if (alive.length > 1) return
+    awardRound(match, alive[0] ?? null)
+    return
+  }
+
+  if (match.config.mode === 'team') {
+    const kills = [0, 0]
+    for (const tank of w.tanks) {
+      if (tank.playerIndex === null) continue
+      const team = tank.team
+      if (team === 0 || team === 1) kills[team] += tank.kills
+    }
+    const winningTeam = kills.findIndex((total) => total >= target)
+    if (winningTeam < 0) return
+    match.finished = true
+    match.winnerTeam = winningTeam
+    match.winnerName = teamName(winningTeam)
+    w.message = `${teamName(winningTeam).toUpperCase()} WINS`
+    w.messageTimer = 4
+    match.sfx.push('win')
+    return
+  }
+
+  const winner = w.tanks.find((tank) => tank.kills >= target)
   if (!winner) return
   match.finished = true
   match.winnerTankId = winner.id
   match.winnerPlayerId =
-    winner.playerIndex !== null
-      ? match.players[winner.playerIndex]?.id ?? null
-      : null
+    winner.playerIndex !== null ? match.players[winner.playerIndex]?.id ?? null : null
   match.winnerName = winner.name
-  match.world.message = `${winner.name.toUpperCase()} WINS`
-  match.world.messageTimer = 4
+  w.message = `${winner.name.toUpperCase()} WINS`
+  w.messageTimer = 4
   match.sfx.push('win')
 }
 
-/** Remove a human who left mid-match; bots keep the fight going. */
+/** Remove a human who left mid-match; the remaining players keep going. */
 export function removeOnlinePlayer(match: OnlineMatch, playerId: PlayerId): void {
   const index = match.players.findIndex((player) => player.id === playerId)
   if (index < 0) return
   const tank = match.world.tanks.find((t) => t.playerIndex === index)
   match.players = match.players.filter((player) => player.id !== playerId)
+  match.roundWins.splice(index, 1)
+  // Keep playerIndex contiguous so input routing and HUD lookup stay aligned.
+  for (const survivor of match.world.tanks) {
+    if (survivor.playerIndex !== null && survivor.playerIndex > index) {
+      survivor.playerIndex -= 1
+    }
+  }
   if (!tank) return
   const removedId = tank.id
   match.world.tanks = match.world.tanks.filter((t) => t.id !== removedId)
@@ -252,30 +361,63 @@ function playerHud(tank: Tank): PlayerHud {
   }
 }
 
+export interface OnlineHudContext {
+  config?: OnlineConfig
+  round?: number
+  rounds?: number
+  roundWins?: number[]
+  winnerTeam?: number | null
+}
+
 export function onlineHud(
   world: World,
   winnerName: string,
   finished: boolean,
   countdown: number,
+  context: OnlineHudContext = {},
 ): HudSnapshot {
+  const config = context.config ?? DEFAULT_ONLINE_CONFIG
   const humans = world.tanks
     .filter((tank) => tank.playerIndex !== null)
     .sort((a, b) => (a.playerIndex ?? 0) - (b.playerIndex ?? 0))
-  const botsAlive = world.tanks.filter((tank) => tank.isBot && tank.alive).length
   const leader = [...humans].sort((a, b) => b.kills - a.kills)[0]
+  const teamKills = [0, 0]
+  for (const tank of humans) {
+    const team = tank.team
+    if (team === 0 || team === 1) teamKills[team] += tank.kills
+  }
+  const wins = context.roundWins ?? humans.map(() => 0)
+  const leadingWins = Math.max(0, ...wins)
+
+  let detail = onlineRules(config)
+  let progress: number
+  if (finished) {
+    detail =
+      config.mode === 'team' && context.winnerTeam !== null && context.winnerTeam !== undefined
+        ? `${teamName(context.winnerTeam)} wins`
+        : `${winnerName} wins`
+    progress = 1
+  } else if (config.mode === 'team') {
+    detail = `${teamName(0)} ${teamKills[0]} · ${teamName(1)} ${teamKills[1]} · first to ${config.targetKills}`
+    progress = Math.min(1, Math.max(teamKills[0], teamKills[1]) / config.targetKills)
+  } else if (config.mode === 'elimination') {
+    const round = context.round ?? 1
+    const rounds = context.rounds ?? config.rounds
+    detail = `Round ${round}/${rounds} · ${leadingWins} win${leadingWins === 1 ? '' : 's'} to lead`
+    progress = Math.min(1, leadingWins / rounds)
+  } else {
+    progress = Math.min(1, (leader?.kills ?? 0) / config.targetKills)
+  }
+
   return {
     status: 'playing',
     paused: false,
     countdown,
     objective: 'deathmatch',
-    detail: finished
-      ? `${winnerName} wins`
-      : `First to ${ONLINE_TARGET_KILLS} kills · ${botsAlive} hostiles`,
-    progress: finished
-      ? 1
-      : Math.min(1, (leader?.kills ?? 0) / ONLINE_TARGET_KILLS),
+    detail,
+    progress,
     time: world.time,
-    enemies: botsAlive,
+    enemies: 0,
     wave: 0,
     wavesTotal: 1,
     message: world.messageTimer > 0 && world.message !== '' ? world.message : null,

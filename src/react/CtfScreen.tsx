@@ -16,6 +16,7 @@ const DIFFICULTIES: Difficulty[] = ['easy', 'normal', 'hard', 'veteran']
 export function CtfScreen({ onStart, onBack }: Props) {
   const [difficulty, setDifficulty] = useState<Difficulty>('normal')
   const [bots, setBots] = useState(4)
+  const [players, setPlayers] = useState<1 | 2>(1)
   const map = getMap('frontier')
 
   const start = () => {
@@ -25,7 +26,7 @@ export function CtfScreen({ onStart, onBack }: Props) {
       objective: 'ctf',
       difficulty,
       botCount: bots,
-      players: 1,
+      players,
       seed: randomSeed(),
     })
   }
@@ -52,6 +53,24 @@ export function CtfScreen({ onStart, onBack }: Props) {
                 <span className="tag">Follow camera</span>
                 <span className="tag">Dead ends & shortcuts</span>
               </div>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Players</span>
+            <div className="seg">
+              <button
+                className={players === 1 ? 'active' : ''}
+                onClick={() => setPlayers(1)}
+              >
+                1 player
+              </button>
+              <button
+                className={players === 2 ? 'active' : ''}
+                onClick={() => setPlayers(2)}
+              >
+                2 players
+              </button>
             </div>
           </div>
 
@@ -100,6 +119,7 @@ export function CtfScreen({ onStart, onBack }: Props) {
             <span className="tag accent">{OBJECTIVE_LABEL.ctf}</span>
             <span className="tag">{DIFFICULTY_LABEL[difficulty]}</span>
             <span className="tag">{bots} hostiles</span>
+            <span className="tag">{players === 2 ? '2 players · co-op' : '1 player'}</span>
           </div>
           <button className="btn btn-primary btn-lg" style={{ width: '100%' }} onClick={start}>
             Deploy

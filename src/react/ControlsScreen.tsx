@@ -71,7 +71,7 @@ export function ControlsScreen({ onBack }: Props) {
           </table>
 
           <div className="panel-title" style={{ marginTop: 20 }}>
-            Desktop · Player 2 (local versus)
+            Desktop · Player 2 (local multiplayer)
           </div>
           <table className="control-table">
             <tbody>

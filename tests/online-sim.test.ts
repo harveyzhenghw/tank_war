@@ -2,12 +2,10 @@ import { describe, expect, it } from 'vitest'
 import type { PlayerControls } from '../src/engine/types'
 import { EMPTY_CONTROLS } from '../src/engine/types'
 import { WEAPON_ORDER } from '../src/data/weapons'
-import { BOT_AMMO } from '../src/data/balance'
 import { addPickup } from '../src/engine/world'
 import {
   ONLINE_FIXED_STEP,
   ONLINE_TARGET_KILLS,
-  ONLINE_TOTAL_TANKS,
   createOnlineMatch,
   onlineHud,
   removeOnlinePlayer,
@@ -22,11 +20,21 @@ import {
   serializeSnapshotCompact,
 } from '../src/online/protocol'
 import { applySnapshot, createViewWorld, extrapolateWorld } from '../src/online/view'
+import {
+  DEFAULT_ONLINE_CONFIG,
+  normalizeOnlineConfig,
+  type OnlineConfig,
+} from '../src/online/config'
 
 const ROSTER: OnlinePlayer[] = [
   { id: 'p-one', name: 'Host' },
   { id: 'p-two', name: 'Guest' },
 ]
+
+const configWith = (patch: Partial<OnlineConfig>): OnlineConfig => ({
+  ...DEFAULT_ONLINE_CONFIG,
+  ...patch,
+})
 
 function controls(overrides: Partial<PlayerControls> = {}): PlayerControls {
   return { ...EMPTY_CONTROLS, ...overrides }
@@ -42,27 +50,40 @@ function run(
 }
 
 describe('online match simulation (main engine)', () => {
-  it('fills the arena like skirmish: humans, bots, weapons and pickups', () => {
+  it('is a human-only duel with weapons, ammo and pickups', () => {
     const match = createOnlineMatch(ROSTER, 5)
     const humans = match.world.tanks.filter((tank) => tank.playerIndex !== null)
     const bots = match.world.tanks.filter((tank) => tank.isBot)
 
     expect(humans).toHaveLength(2)
-    expect(bots).toHaveLength(ONLINE_TOTAL_TANKS - 2)
+    expect(bots).toHaveLength(0)
     expect(humans[0].name).toBe('Host')
     expect(humans[0].weapons).toEqual(WEAPON_ORDER)
     expect(humans[0].ammo.cannon).toBe(Number.POSITIVE_INFINITY)
     expect(humans[0].ammo.rocket).toBeGreaterThan(0)
-
-    for (const bot of bots) {
-      for (const id of bot.weapons) {
-        expect(bot.ammo[id]).toBe(BOT_AMMO)
-      }
-    }
+    expect(humans[0].team).not.toBe(humans[1].team)
 
     const kinds = match.world.pickups.map((pickup) => pickup.kind)
     expect(kinds).toContain('health')
     expect(kinds).toContain('ammo')
+  })
+
+  it('supports 1v1v1 and 1v1v1v1 with no bots', () => {
+    const three = createOnlineMatch([...ROSTER, { id: 'p-three', name: 'Third' }], 5)
+    expect(three.world.tanks).toHaveLength(3)
+    expect(three.world.tanks.some((tank) => tank.isBot)).toBe(false)
+
+    const four = createOnlineMatch(
+      [
+        ...ROSTER,
+        { id: 'p-three', name: 'Third' },
+        { id: 'p-four', name: 'Fourth' },
+      ],
+      5,
+    )
+    expect(four.world.tanks).toHaveLength(4)
+    expect(four.world.tanks.some((tank) => tank.isBot)).toBe(false)
+    expect(new Set(four.world.tanks.map((tank) => tank.team)).size).toBe(4)
   })
 
   it('freezes tanks during the countdown and moves them after it', () => {
@@ -162,6 +183,53 @@ describe('online match simulation (main engine)', () => {
     expect(match.world.tanks).toHaveLength(before - 1)
     expect(match.world.tanks.some((tank) => tank.playerIndex === 1)).toBe(false)
   })
+
+  it('supports team deathmatch with team win conditions', () => {
+    const match = createOnlineMatch(
+      [...ROSTER, { id: 'p-three', name: 'Third' }, { id: 'p-four', name: 'Fourth' }],
+      5,
+      configWith({ mode: 'team', targetKills: 5 }),
+    )
+    run(match, new Map(), 3.2)
+    expect(new Set(match.world.tanks.map((tank) => tank.team))).toEqual(new Set([0, 1]))
+
+    const attacker = match.world.tanks.find((tank) => tank.playerIndex === 0)!
+    attacker.kills = 5
+    stepOnlineMatch(match, new Map(), ONLINE_FIXED_STEP)
+    expect(match.finished).toBe(true)
+    expect(match.winnerTeam).toBe(0)
+    expect(match.winnerName).toBe('Team A')
+  })
+
+  it('runs one-life elimination rounds until a player reaches the round target', () => {
+    const match = createOnlineMatch(ROSTER, 5, configWith({ mode: 'elimination', rounds: 2 }))
+    run(match, new Map(), 3.2)
+    expect(match.world.respawn).toBe(false)
+
+    const guest = match.world.tanks.find((tank) => tank.playerIndex === 1)!
+    guest.alive = false
+    stepOnlineMatch(match, new Map(), ONLINE_FIXED_STEP)
+    expect(match.roundWins[0]).toBe(1)
+    expect(match.round).toBe(2)
+    expect(match.finished).toBe(false)
+
+    run(match, new Map(), 3.2)
+    expect(guest.alive).toBe(true)
+    guest.alive = false
+    run(match, new Map(), 3.2)
+    expect(match.finished).toBe(true)
+    expect(match.roundWins[0]).toBe(2)
+    expect(match.winnerPlayerId).toBe('p-one')
+  })
+
+  it('validates untrusted online match settings', () => {
+    expect(normalizeOnlineConfig(DEFAULT_ONLINE_CONFIG)).toEqual(DEFAULT_ONLINE_CONFIG)
+    expect(normalizeOnlineConfig(configWith({ mode: 'team', mapId: 'downtown' }))?.mode).toBe('team')
+    expect(normalizeOnlineConfig(configWith({ mapId: 'frontier' }))).toBeNull()
+    expect(normalizeOnlineConfig(configWith({ targetKills: 2 }))).toBeNull()
+    expect(normalizeOnlineConfig(configWith({ rounds: 9 }))).toBeNull()
+    expect(normalizeOnlineConfig({ ...DEFAULT_ONLINE_CONFIG, mode: 'ctf' })).toBeNull()
+  })
 })
 
 describe('online protocol', () => {
@@ -185,9 +253,13 @@ describe('online protocol', () => {
     expect(JSON.stringify(compact).length).toBeLessThan(64_000)
   })
 
-  it('round-trips a start message with map and seed', () => {
-    const message = createStartMessage(ROSTER, 'downtown', 1234)
+  it('round-trips a start message with match settings and seed', () => {
+    const config = configWith({ mode: 'elimination', mapId: 'foundry', rounds: 5 })
+    const message = createStartMessage(ROSTER, config, 1234)
     expect(parseNetMessage(message)).toEqual(message)
+    expect(
+      parseNetMessage({ ...message, config: { ...config, mapId: 'frontier' } }),
+    ).toBeNull()
   })
 
   it('rejects wrong versions and malformed messages', () => {

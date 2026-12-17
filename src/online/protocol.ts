@@ -9,10 +9,11 @@ import type {
 } from '../engine/types'
 import { WEAPON_ORDER } from '../data/weapons'
 import type { PlayerId } from '../net/types'
+import { normalizeOnlineConfig, type OnlineConfig } from './config'
 import type { OnlineMatch, OnlinePlayer } from './worldSim'
 import { ONLINE_MAX_HUMANS } from './worldSim'
 
-export const PROTOCOL_VERSION = 4
+export const PROTOCOL_VERSION = 5
 
 const WEAPON_IDS = new Set<string>(WEAPON_ORDER)
 const PICKUP_IDS = new Set<string>(['health', 'armor', 'damage', 'speed', 'ammo', 'shield'])
@@ -31,7 +32,7 @@ export interface StartMessage {
   t: 'start'
   v: typeof PROTOCOL_VERSION
   players: OnlinePlayer[]
-  mapId: string
+  config: OnlineConfig
   seed: number
 }
 
@@ -130,6 +131,11 @@ export interface SnapshotMessage {
   finished: boolean
   winnerName: string
   winnerPlayerId: PlayerId | null
+  winnerTeam: number | null
+  round: number
+  rounds: number
+  roundWins: number[]
+  roundDelay: number
   sfx: SfxName[]
   tanks: NetTank[]
   projectiles: NetProjectile[]
@@ -170,6 +176,11 @@ export interface CompactSnapshot {
   finished: boolean
   winnerName: string
   winnerPlayerId: PlayerId | null
+  winnerTeam: number | null
+  round: number
+  rounds: number
+  roundWins: number[]
+  roundDelay: number
   sfx: SfxName[]
   /** Tank tuples; see `serializeSnapshotCompact`. */
   k: unknown[][]
@@ -192,14 +203,14 @@ export type NetMessage =
 
 export function createStartMessage(
   players: OnlinePlayer[],
-  mapId: string,
+  config: OnlineConfig,
   seed: number,
 ): StartMessage {
   return {
     t: 'start',
     v: PROTOCOL_VERSION,
     players: players.map((player) => ({ ...player })),
-    mapId,
+    config: { ...config },
     seed,
   }
 }
@@ -310,6 +321,11 @@ export function serializeSnapshot(
     finished: match.finished,
     winnerName: match.winnerName,
     winnerPlayerId: match.winnerPlayerId,
+    winnerTeam: match.winnerTeam,
+    round: match.round,
+    rounds: match.config.rounds,
+    roundWins: match.roundWins.slice(),
+    roundDelay: Math.round(match.roundDelay * 100) / 100,
     sfx: match.sfx.slice(),
     tanks: w.tanks.map((tank) => decodeTank(encodeTank(tank))),
     projectiles: w.projectiles.map((p) => ({
@@ -366,6 +382,11 @@ export function serializeSnapshotCompact(
     finished: match.finished,
     winnerName: match.winnerName,
     winnerPlayerId: match.winnerPlayerId,
+    winnerTeam: match.winnerTeam,
+    round: match.round,
+    rounds: match.config.rounds,
+    roundWins: match.roundWins.slice(),
+    roundDelay: Math.round(match.roundDelay * 100) / 100,
     sfx: match.sfx.slice(),
     k: w.tanks.map(encodeTank),
     p: w.projectiles.map((p) => [
@@ -429,6 +450,16 @@ function parseAck(value: unknown): Record<PlayerId, number> | null {
     ack[id] = seq
   }
   return ack
+}
+
+function parseRoundWins(value: unknown): number[] | null {
+  if (!Array.isArray(value) || value.length > 8) return null
+  const wins: number[] = []
+  for (const item of value) {
+    if (!integer(item, 0, 5)) return null
+    wins.push(item)
+  }
+  return wins
 }
 
 function parseTankRow(row: unknown): NetTank | null {
@@ -688,13 +719,20 @@ function parseSnapshot(input: Record<string, unknown>): SnapshotMessage | null {
     !isBool(msg.finished) ||
     typeof msg.winnerName !== 'string' ||
     msg.winnerName.length > 24 ||
-    !(msg.winnerPlayerId === null || isPlayerId(msg.winnerPlayerId))
+    !(msg.winnerPlayerId === null || isPlayerId(msg.winnerPlayerId)) ||
+    !(msg.winnerTeam === null || integer(msg.winnerTeam, 0, 3)) ||
+    !integer(msg.round, 0, 5) ||
+    !integer(msg.rounds, 1, 5) ||
+    !finite(msg.roundDelay) ||
+    msg.roundDelay < 0 ||
+    msg.roundDelay > 10
   ) {
     return null
   }
   const ack = parseAck(msg.ack)
   const sfx = parseSfx(msg.sfx)
-  if (!ack || !sfx) return null
+  const roundWins = parseRoundWins(msg.roundWins)
+  if (!ack || !sfx || !roundWins) return null
   if (!Array.isArray(msg.tanks) || msg.tanks.length > 16) return null
   const tanks: NetTank[] = []
   for (const item of msg.tanks) {
@@ -735,6 +773,11 @@ function parseSnapshot(input: Record<string, unknown>): SnapshotMessage | null {
     finished: msg.finished,
     winnerName: msg.winnerName,
     winnerPlayerId: msg.winnerPlayerId,
+    winnerTeam: msg.winnerTeam as number | null,
+    round: msg.round,
+    rounds: msg.rounds,
+    roundWins,
+    roundDelay: msg.roundDelay,
     sfx,
     tanks,
     projectiles,
@@ -792,15 +835,13 @@ function parseStart(msg: Record<string, unknown>): StartMessage | null {
     seen.add(item.id)
     players.push({ id: item.id, name: item.name })
   }
-  if (typeof msg.mapId !== 'string' || msg.mapId.length === 0 || msg.mapId.length > 40) {
-    return null
-  }
-  if (!finite(msg.seed)) return null
+  const config = normalizeOnlineConfig(msg.config)
+  if (!config || !finite(msg.seed)) return null
   return {
     t: 'start',
     v: PROTOCOL_VERSION,
     players,
-    mapId: msg.mapId,
+    config,
     seed: msg.seed,
   }
 }

@@ -1,3 +1,4 @@
+import { useState } from 'react'
 import { CAMPAIGN } from '../data/campaign'
 import type { LevelDef } from '../data/campaign'
 import { getMap } from '../data/maps'
@@ -11,7 +12,7 @@ interface Props {
   progress: Progress
   difficulty: Difficulty
   onDifficultyChange: (difficulty: Difficulty) => void
-  onStart: (level: LevelDef) => void
+  onStart: (level: LevelDef, players: 1 | 2) => void
   onBack: () => void
 }
 
@@ -31,6 +32,8 @@ export function CampaignScreen({
   onStart,
   onBack,
 }: Props) {
+  const [players, setPlayers] = useState<1 | 2>(1)
+
   return (
     <div className="screen">
       <div className="topbar">
@@ -45,8 +48,9 @@ export function CampaignScreen({
       <div>
         <h1 style={{ fontSize: 30 }}>Ten operations</h1>
         <p className="sub" style={{ color: 'var(--muted)', marginTop: 6, fontSize: 13 }}>
-          Clear each sector to unlock the next. The difficulty you choose applies to every
-          operation and levels share the same battlefields.
+          Clear each sector to unlock the next. Play alone or with a second player on one
+          keyboard. The difficulty you choose applies to every operation and levels share
+          the same battlefields.
         </p>
       </div>
 
@@ -65,7 +69,28 @@ export function CampaignScreen({
             ))}
           </div>
         </div>
-        <p className="campaign-difficulty-note">{DIFFICULTY_BLURB[difficulty]}</p>
+        <div>
+          <span className="field-label">Players</span>
+          <div className="seg">
+            <button
+              className={players === 1 ? 'active' : ''}
+              onClick={() => setPlayers(1)}
+            >
+              1 player
+            </button>
+            <button
+              className={players === 2 ? 'active' : ''}
+              onClick={() => setPlayers(2)}
+            >
+              2 players
+            </button>
+          </div>
+        </div>
+        <p className="campaign-difficulty-note">
+          {players === 1
+            ? DIFFICULTY_BLURB[difficulty]
+            : 'Local co-op. P1 uses WASD and the mouse. P2 uses the arrow keys, , . and /. Both tanks share the same team.'}
+        </p>
       </div>
 
       <div className="card-grid">
@@ -79,7 +104,7 @@ export function CampaignScreen({
               key={level.id}
               className={`level-card ${boss ? 'boss-level' : ''}`}
               disabled={!unlocked}
-              onClick={() => onStart(level)}
+              onClick={() => onStart(level, players)}
             >
               <MapPreview map={map} />
               <div className="body">

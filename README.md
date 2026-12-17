@@ -132,8 +132,9 @@ The same rules drive campaign operation 9, so the campaign contains one flag ope
 ### Skirmish
 
 Pick any of the ten arenas, the number of hostiles (1–6), a difficulty (**Rookie**,
-**Soldier**, **Veteran**, **War Hero**) and either **Last tank standing** (elimination) or
-**Deathmatch** (respawns, first to the kill target).
+**Soldier**, **Veteran**, **War Hero**) and **Last tank standing** (elimination),
+**Deathmatch** (respawns, first to the kill target) or **Capture** (hold the central yard,
+with a configurable 10–60 second timer).
 
 ### Local Versus
 
@@ -145,14 +146,19 @@ keyboard and optionally two gamepads.
 Browser-to-browser battles over PeerJS/WebRTC, with no game server. One player creates a
 room, 1–3 others join with the room code or a shared invite link. The host runs the
 authoritative simulation: clients send analog input at 60 Hz, the host resolves movement,
-hits, health and round wins, and sends 20 Hz snapshots back. The client predicts its own
-movement from unacknowledged inputs and interpolates other tanks and bullets about
-100 ms behind the newest snapshot.
+hits, health and objectives, and sends 20 Hz snapshots back. The client extrapolates the
+latest snapshot for smooth remote tanks.
 
-- 2–4 players, 800 x 600 arena, symmetric cover, **first to 3 round wins**.
-- 100 HP, 25 damage per hit, 500 ms reload.
-- Next round starts automatically after a short break. A rematch resets the series, and the
-  host can return to the lobby without closing the room so new players can join.
+- 2–4 human players, no bots. The host chooses the arena (Frontier is excluded because
+  it uses a follow camera) and one of three modes before starting:
+  - **Free-for-all** — everyone is hostile, first to a configurable 5–20 kills (default 10).
+  - **Team deathmatch** — players alternate between teams A and B, first team to the kill
+    target wins.
+  - **Elimination rounds** — one life per round, first to 1–5 round wins. Each round opens
+    with a short countdown and the next starts automatically after a 3-second break.
+- 110 HP, all seven weapons with starting ammo, and pickups on every map.
+- A rematch restarts the series with the same settings, and the host can return to the lobby
+  without closing the room so new players can join.
 - Late joiners wait in the lobby until the next match.
 - Same controls as single-player: WASD or left stick drive, mouse or right stick aim,
   click / `Space` / trigger fire, `Q`/`E` manual turret, touch overlay on coarse pointers.
@@ -294,7 +300,7 @@ writes `public/icons/icon-192.png`, `icon-512.png` and a maskable variant using 
 
 ## Tests
 
-`npm test` runs 147 tests across eight suites:
+`npm test` runs 209 tests across 16 suites:
 
 - `math` — circle/rect resolution, segment intersection, view fitting, follow camera, angle
   helpers.
@@ -310,6 +316,10 @@ writes `public/icons/icon-192.png`, `icon-512.png` and a maskable variant using 
 - `game` — versus win/loss, capture fill and contesting, deathmatch respawns and kill
   targets, survival wave timing, CTF flag capture win/loss, boss spawning and enrage, HUD
   snapshots, countdown gating, long idle simulation staying finite.
+- `online-sim` — 2–4 player online matches, free-for-all/team/elimination rules, match
+  settings validation, compact snapshots and client view smoothing.
+- `net-*` — room handshake, roster, reconnect and migration, envelope validation, room
+  codes, ICE/signaling config and lag/jitter/loss parsing.
 
 ## Assets and licensing
 

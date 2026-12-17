@@ -7,6 +7,7 @@ import { EMPTY_CONTROLS } from '../engine/types'
 import type { HudSnapshot, PlayerHud } from '../engine/api'
 import type { PlayerId, Room } from '../net/types'
 import { Renderer } from '../render/renderer'
+import { DEFAULT_ONLINE_CONFIG, type OnlineConfig } from './config'
 import { applySnapshot, createViewWorld, extrapolateWorld } from './view'
 import {
   PROTOCOL_VERSION,
@@ -18,7 +19,6 @@ import {
 } from './protocol'
 import {
   ONLINE_FIXED_STEP,
-  ONLINE_MAP_ID,
   createOnlineMatch,
   onlineHud,
   removeOnlinePlayer,
@@ -33,6 +33,7 @@ interface Options {
   room: Room | null
   binds: KeyBinds
   steerMode: SteerMode
+  config: OnlineConfig
   onSfx?: (name: SfxName) => void
   onPause?: () => void
 }
@@ -42,11 +43,13 @@ export interface MatchStanding {
   name: string
   kills: number
   deaths: number
+  roundWins: number
 }
 
 export interface MatchOverInfo {
   winnerName: string
   winnerPlayerId: PlayerId | null
+  winnerTeam: number | null
   localWon: boolean
   standings: MatchStanding[]
 }
@@ -80,6 +83,7 @@ export function useOnlineMatch({
   room,
   binds,
   steerMode,
+  config,
   onSfx,
   onPause,
 }: Options) {
@@ -111,12 +115,14 @@ export function useOnlineMatch({
   const enabledRef = useRef(enabled)
   const bindsRef = useRef(binds)
   const steerModeRef = useRef(steerMode)
+  const configRef = useRef(config)
   const onSfxRef = useRef(onSfx)
   const onPauseRef = useRef(onPause)
   roomRef.current = room
   enabledRef.current = enabled
   bindsRef.current = binds
   steerModeRef.current = steerMode
+  configRef.current = config
   onSfxRef.current = onSfx
   onPauseRef.current = onPause
 
@@ -127,6 +133,8 @@ export function useOnlineMatch({
   const [rematchRequested, setRematchRequested] = useState(false)
   const [hostPaused, setHostPaused] = useState(false)
   const [matchPlayers, setMatchPlayers] = useState<OnlinePlayer[]>([])
+  const [matchConfig, setMatchConfig] = useState<OnlineConfig>(DEFAULT_ONLINE_CONFIG)
+  const matchConfigRef = useRef(matchConfig)
   const hostPausedRef = useRef(false)
 
   const setStartedBoth = useCallback((value: boolean) => {
@@ -164,6 +172,8 @@ export function useOnlineMatch({
     setHud(null)
     setMatchOver(null)
     setRematchRequested(false)
+    setMatchConfig(DEFAULT_ONLINE_CONFIG)
+    matchConfigRef.current = DEFAULT_ONLINE_CONFIG
   }, [])
 
   useEffect(() => {
@@ -243,8 +253,13 @@ export function useOnlineMatch({
       players: OnlinePlayer[],
       winnerName: string,
       winnerPlayerId: PlayerId | null,
+      winnerTeam: number | null,
+      roundWins: number[],
     ): MatchOverInfo => {
       const myId = roomRef.current?.myId ?? null
+      const myIndex = players.findIndex((player) => player.id === myId)
+      const myTank = myIndex >= 0 ? world.tanks.find((tank) => tank.playerIndex === myIndex) : null
+      const myTeam = configRef.current.mode === 'team' && myTank ? myTank.team : -1
       const humans: PlayerHud[] = []
       const standings: MatchStanding[] = players.map((player, index) => {
         const tank = world.tanks.find((t) => t.playerIndex === index)
@@ -272,12 +287,16 @@ export function useOnlineMatch({
           name: player.name,
           kills: tank?.kills ?? 0,
           deaths: tank?.deaths ?? 0,
+          roundWins: roundWins[index] ?? 0,
         }
       })
       return {
         winnerName,
         winnerPlayerId,
-        localWon: winnerPlayerId !== null && winnerPlayerId === myId,
+        winnerTeam,
+        localWon:
+          (winnerTeam !== null && winnerTeam === myTeam) ||
+          (winnerPlayerId !== null && winnerPlayerId === myId),
         standings,
       }
     },
@@ -285,9 +304,12 @@ export function useOnlineMatch({
   )
 
   const applyStart = useCallback(
-    (players: OnlinePlayer[], mapId: string) => {
+    (players: OnlinePlayer[], config: OnlineConfig) => {
       resetRuntime()
-      viewWorldRef.current = createViewWorld(mapId)
+      configRef.current = config
+      matchConfigRef.current = config
+      setMatchConfig(config)
+      viewWorldRef.current = createViewWorld(config.mapId)
       localIndexRef.current = Math.max(
         0,
         players.findIndex((player) => player.id === roomRef.current?.myId),
@@ -304,10 +326,11 @@ export function useOnlineMatch({
     const players = toOnlinePlayers(current.players)
     if (players.length < 2) return false
     const seed = Math.floor(Math.random() * 1_000_000_000)
-    const match = createOnlineMatch(players, seed)
-    applyStart(players, ONLINE_MAP_ID)
+    const matchConfig = configRef.current
+    const match = createOnlineMatch(players, seed, matchConfig)
+    applyStart(players, matchConfig)
     hostMatchRef.current = match
-    current.broadcast(createStartMessage(players, ONLINE_MAP_ID, seed))
+    current.broadcast(createStartMessage(players, matchConfig, seed))
     current.broadcast(serializeSnapshotCompact(match, {}))
     setReady(true)
     return true
@@ -332,7 +355,7 @@ export function useOnlineMatch({
 
       if (message.t === 'start') {
         if (current.isHost) return
-        applyStart(message.players, message.mapId)
+        applyStart(message.players, message.config)
         return
       }
 
@@ -411,6 +434,8 @@ export function useOnlineMatch({
                   matchPlayersRef.current,
                   message.winnerName,
                   message.winnerPlayerId,
+                  message.winnerTeam,
+                  message.roundWins,
                 ),
               )
             }
@@ -533,6 +558,8 @@ export function useOnlineMatch({
             match.players,
             match.winnerName,
             match.winnerPlayerId,
+            match.winnerTeam,
+            match.roundWins,
           ),
         )
       }
@@ -547,7 +574,15 @@ export function useOnlineMatch({
 
       if (now - lastHudAt >= 100) {
         lastHudAt = now
-        setHud(onlineHud(match.world, match.winnerName, match.finished, match.world.countdown))
+        setHud(
+          onlineHud(match.world, match.winnerName, match.finished, match.world.countdown, {
+            config: match.config,
+            round: match.round,
+            rounds: match.config.rounds,
+            roundWins: match.roundWins,
+            winnerTeam: match.winnerTeam,
+          }),
+        )
       }
 
       inputManagerRef.current?.setView(renderer.view)
@@ -585,7 +620,15 @@ export function useOnlineMatch({
 
       if (now - lastHudAt >= 100) {
         lastHudAt = now
-        setHud(onlineHud(view, latest.winnerName, latest.finished, view.countdown))
+        setHud(
+          onlineHud(view, latest.winnerName, latest.finished, view.countdown, {
+            config: matchConfigRef.current,
+            round: latest.round,
+            rounds: latest.rounds,
+            roundWins: latest.roundWins,
+            winnerTeam: latest.winnerTeam,
+          }),
+        )
       }
 
       inputManagerRef.current?.setView(renderer.view)
@@ -638,6 +681,7 @@ export function useOnlineMatch({
     rematchRequested,
     hostPaused,
     matchPlayers,
+    matchConfig,
     startMatch,
     playAgain,
     endMatch,

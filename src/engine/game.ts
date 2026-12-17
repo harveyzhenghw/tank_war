@@ -125,11 +125,11 @@ export class Game {
         1,
         spawns[1] ?? spawns[0],
         {
-          weapons: CORE_WEAPONS,
+          weapons: versus ? CORE_WEAPONS : playerLoadout.weapons,
           skin: null,
-          boosters: [],
+          boosters: versus ? [] : playerLoadout.boosters,
         },
-        this.options.objective === 'ctf' ? 0 : 1,
+        versus ? 1 : 0,
       )
     }
 
@@ -323,9 +323,8 @@ export class Game {
       }
       case 'capture': {
         const zone = w.zone
-        const player = players[0]
-        if (!zone || !player) break
-        const inZone = player.alive && pointInRect(player.x, player.y, zone)
+        if (!zone || players.length === 0) break
+        const inZone = alivePlayers.some((p) => pointInRect(p.x, p.y, zone))
         const enemyInside = enemies.some((e) => pointInRect(e.x, e.y, zone))
         zone.contested = Boolean(inZone && enemyInside)
         if (inZone && !enemyInside) {
@@ -337,10 +336,10 @@ export class Game {
         break
       }
       case 'deathmatch': {
-        const player = players[0]
         const target = this.options.targetKills
-        if (!player) break
-        if (player.kills >= target) {
+        if (players.length === 0) break
+        const teamKills = players.reduce((sum, p) => sum + p.kills, 0)
+        if (teamKills >= target) {
           this.finish(true, `${target} kills reached`)
         } else if (enemies.some((e) => e.kills >= target)) {
           this.finish(false, 'Hostiles reached the kill target')
@@ -454,8 +453,10 @@ export class Game {
         return w.zone?.contested ? `${pct}% · ZONE CONTESTED` : `${pct}% captured`
       }
       case 'deathmatch': {
-        const player = w.tanks.find((t) => t.playerIndex === 0)
-        return `${player?.kills ?? 0} / ${this.options.targetKills} kills`
+        const teamKills = w.tanks
+          .filter((t) => t.playerIndex !== null)
+          .reduce((sum, p) => sum + p.kills, 0)
+        return `${teamKills} / ${this.options.targetKills} kills`
       }
       case 'versus': {
         const a = w.tanks.find((t) => t.playerIndex === 0)
@@ -494,8 +495,10 @@ export class Game {
       case 'capture':
         return w.zone?.progress ?? 0
       case 'deathmatch': {
-        const player = w.tanks.find((t) => t.playerIndex === 0)
-        return Math.min(1, (player?.kills ?? 0) / Math.max(1, this.options.targetKills))
+        const teamKills = w.tanks
+          .filter((t) => t.playerIndex !== null)
+          .reduce((sum, p) => sum + p.kills, 0)
+        return Math.min(1, teamKills / Math.max(1, this.options.targetKills))
       }
       case 'versus':
         return 0

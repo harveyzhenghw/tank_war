@@ -27,6 +27,21 @@ function roundRect(
   ctx.closePath()
 }
 
+/** Follow the midpoint of living human players so local co-op stays in frame. */
+function followFocus(world: World): { x: number; y: number } {
+  const players = world.tanks.filter((tank) => tank.playerIndex !== null)
+  const living = players.filter((tank) => tank.alive)
+  const group = living.length > 0 ? living : players
+  if (group.length === 0) return { x: world.map.width / 2, y: world.map.height / 2 }
+  let x = 0
+  let y = 0
+  for (const tank of group) {
+    x += tank.x
+    y += tank.y
+  }
+  return { x: x / group.length, y: y / group.length }
+}
+
 export class Renderer {
   view: View = { scale: 1, offsetX: 0, offsetY: 0 }
   width = 1
@@ -88,6 +103,7 @@ export class Renderer {
     ctx.fillStyle = '#080a07'
     ctx.fillRect(0, 0, this.width, this.height)
 
+    const focus = followFocus(world)
     const view =
       world.map.camera === 'follow'
         ? followView(
@@ -95,8 +111,8 @@ export class Renderer {
             world.map.height,
             this.width,
             this.height,
-            world.tanks.find((tank) => tank.playerIndex !== null)?.x ?? world.map.width / 2,
-            world.tanks.find((tank) => tank.playerIndex !== null)?.y ?? world.map.height / 2,
+            focus.x,
+            focus.y,
           )
         : fitView(world.map.width, world.map.height, this.width, this.height)
     this.view = view

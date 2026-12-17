@@ -11,7 +11,7 @@ interface Props {
   onBack: () => void
 }
 
-type SkirmishObjective = 'elimination' | 'deathmatch'
+type SkirmishObjective = 'elimination' | 'deathmatch' | 'capture'
 
 const DIFFICULTIES: Difficulty[] = ['easy', 'normal', 'hard', 'veteran']
 
@@ -21,6 +21,8 @@ export function SkirmishScreen({ onStart, onBack }: Props) {
   const [difficulty, setDifficulty] = useState<Difficulty>('normal')
   const [objective, setObjective] = useState<SkirmishObjective>('elimination')
   const [targetKills, setTargetKills] = useState(10)
+  const [captureSeconds, setCaptureSeconds] = useState(20)
+  const [players, setPlayers] = useState<1 | 2>(1)
 
   const map = getMap(mapId)
 
@@ -32,7 +34,8 @@ export function SkirmishScreen({ onStart, onBack }: Props) {
       difficulty,
       botCount: bots,
       targetKills,
-      players: 1,
+      captureSeconds,
+      players,
       seed: randomSeed(),
     })
   }
@@ -79,6 +82,30 @@ export function SkirmishScreen({ onStart, onBack }: Props) {
                 onClick={() => setObjective('deathmatch')}
               >
                 Deathmatch
+              </button>
+              <button
+                className={objective === 'capture' ? 'active' : ''}
+                onClick={() => setObjective('capture')}
+              >
+                Capture
+              </button>
+            </div>
+          </div>
+
+          <div className="field">
+            <span className="field-label">Players</span>
+            <div className="seg">
+              <button
+                className={players === 1 ? 'active' : ''}
+                onClick={() => setPlayers(1)}
+              >
+                1 player
+              </button>
+              <button
+                className={players === 2 ? 'active' : ''}
+                onClick={() => setPlayers(2)}
+              >
+                2 players
               </button>
             </div>
           </div>
@@ -127,6 +154,22 @@ export function SkirmishScreen({ onStart, onBack }: Props) {
               />
             </div>
           )}
+
+          {objective === 'capture' && (
+            <div className="field">
+              <span className="field-label">
+                Hold time <span style={{ color: 'var(--accent)' }}>{captureSeconds}s</span>
+              </span>
+              <input
+                type="range"
+                min={10}
+                max={60}
+                step={5}
+                value={captureSeconds}
+                onChange={(event) => setCaptureSeconds(Number(event.target.value))}
+              />
+            </div>
+          )}
         </div>
 
         <div className="panel" style={{ position: 'sticky', top: 20 }}>
@@ -139,7 +182,9 @@ export function SkirmishScreen({ onStart, onBack }: Props) {
             <span className="tag accent">{OBJECTIVE_LABEL[objective]}</span>
             <span className="tag">{DIFFICULTY_LABEL[difficulty]}</span>
             <span className="tag">{bots} hostiles</span>
+            <span className="tag">{players === 2 ? '2 players · co-op' : '1 player'}</span>
             {objective === 'deathmatch' && <span className="tag">First to {targetKills}</span>}
+            {objective === 'capture' && <span className="tag">Hold {captureSeconds}s</span>}
             {objective === 'elimination' && <span className="tag">One life</span>}
           </div>
           <button className="btn btn-primary btn-lg" style={{ width: '100%' }} onClick={start}>
