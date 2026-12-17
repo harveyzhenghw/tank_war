@@ -1,6 +1,7 @@
 import type { Pickup, Tank, World } from '../types'
 import { distSq } from '../math'
 import {
+  BOT_AMMO,
   ARMOR_PICKUP_BONUS,
   DAMAGE_PICKUP_MUL,
   PICKUP_RADIUS,
@@ -41,7 +42,13 @@ export function applyPickup(world: World, tank: Tank, pickup: Pickup): void {
       tank.hp = Math.min(tank.maxHp, tank.hp + 38)
       break
     case 'ammo':
-      refillAmmo(tank.ammo)
+      if (tank.isBot) {
+        for (const id of tank.weapons) {
+          if (Number.isFinite(tank.ammo[id])) tank.ammo[id] = BOT_AMMO
+        }
+      } else {
+        refillAmmo(tank.ammo)
+      }
       break
     case 'damage':
       tank.damageBoost = 12

@@ -6,7 +6,14 @@ import tseslint from 'typescript-eslint'
 
 export default tseslint.config(
   {
-    ignores: ['dist', 'dev-dist', 'node_modules', 'coverage', 'public'],
+    ignores: [
+      'dist',
+      'dev-dist',
+      'node_modules',
+      'coverage',
+      'public',
+      'freebuff-sites-build',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,

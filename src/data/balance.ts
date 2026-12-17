@@ -87,25 +87,25 @@ export interface EnemyTuning {
  * Other modes (skirmish, CTF) keep the raw difficulty values.
  */
 export const CAMPAIGN_ENEMY_MODS: EnemyTuning = {
-  speedMul: 0.45,
-  reloadMul: 0.35,
-  damageMul: 0.35,
-  hpMul: 1,
+  speedMul: 0.4,
+  reloadMul: 0.3,
+  damageMul: 0.3,
+  hpMul: 0.95,
 }
 
 /** Enemy strength at the first and last campaign operations. */
 export const CAMPAIGN_ENEMY_RAMP: { start: EnemyTuning; end: EnemyTuning } = {
   start: {
-    speedMul: 0.35,
-    reloadMul: 0.28,
-    damageMul: 0.28,
-    hpMul: 0.8,
+    speedMul: 0.3,
+    reloadMul: 0.24,
+    damageMul: 0.24,
+    hpMul: 0.75,
   },
   end: {
-    speedMul: 1,
-    reloadMul: 1,
-    damageMul: 1,
-    hpMul: 1.15,
+    speedMul: 0.88,
+    reloadMul: 0.85,
+    damageMul: 0.85,
+    hpMul: 1.05,
   },
 }
 
@@ -125,6 +125,12 @@ export function campaignEnemyTuning(levelIndex: number, levelCount: number): Ene
     hpMul: blend(CAMPAIGN_ENEMY_RAMP.start.hpMul, CAMPAIGN_ENEMY_RAMP.end.hpMul),
   }
 }
+
+/** Starting ammo for each weapon a bot (bosses too) carries. */
+export const BOT_AMMO = 10
+
+/** Bots start looking for ammo pickups when their total shots fall to this. */
+export const BOT_LOW_AMMO = 10
 
 export const DIFFICULTY_LABEL: Record<Difficulty, string> = {
   easy: 'Rookie',
@@ -158,6 +164,8 @@ export const DRIVE_BRAKE = 24
 
 /** Capture-the-flag tuning. */
 export const FLAG_RETURN_TIME = 18
+/** A flag carried longer than this is returned home, so it can never stay out of base. */
+export const FLAG_CARRY_LIMIT = 45
 export const FLAG_CARRY_SPEED = 0.86
 export const FLAG_PICKUP_RADIUS = 24
 export const FLAG_CAPTURE_COINS = 50

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MatchOptions, MatchResult, HudSnapshot } from '../engine/api'
 import { Game } from '../engine/game'
 import { InputManager } from '../engine/input'
@@ -46,6 +46,8 @@ export function GameScreen({
   settingsRef.current = settings
   const completeRef = useRef(onComplete)
   completeRef.current = onComplete
+  const playNextRef = useRef(onPlayNext)
+  playNextRef.current = onPlayNext
 
   const [hud, setHud] = useState<HudSnapshot | null>(null)
   const [paused, setPaused] = useState(false)
@@ -151,17 +153,17 @@ export function GameScreen({
     rendererRef.current?.setShakeEnabled(settings.shake)
   }, [settings])
 
-  const restart = () => {
+  const restart = useCallback(() => {
     setResult(null)
     setPaused(false)
     setHud(null)
     setRunKey((key) => key + 1)
-  }
+  }, [])
 
-  const exit = () => {
+  const exit = useCallback(() => {
     audioRef.current?.stopMusic()
     onExit()
-  }
+  }, [onExit])
 
   useEffect(() => {
     if (!result) return
@@ -171,7 +173,7 @@ export function GameScreen({
         restart()
       } else if (event.code === 'Enter' && result.victory && nextOptions) {
         event.preventDefault()
-        onPlayNext(nextOptions)
+        playNextRef.current(nextOptions)
       } else if (event.code === 'Escape') {
         event.preventDefault()
         exit()
@@ -179,7 +181,7 @@ export function GameScreen({
     }
     window.addEventListener('keydown', handler)
     return () => window.removeEventListener('keydown', handler)
-  }, [result, nextOptions])
+  }, [result, nextOptions, restart, exit])
 
   return (
     <div className="game-root">

@@ -1,6 +1,6 @@
 import type { PlayerControls, Tank, World, WeaponId, Pickup } from './types'
 import { EMPTY_CONTROLS } from './types'
-import { DIFFICULTY } from '../data/balance'
+import { BOT_AMMO, BOT_LOW_AMMO, DIFFICULTY } from '../data/balance'
 import { WEAPONS } from '../data/weapons'
 import { angleDiff, angleTo, clamp, dist } from './math'
 import { hasLineOfSight, isPointFree } from './world'
@@ -20,17 +20,20 @@ export function sampleBot(world: World, tank: Tank, dt: number): PlayerControls 
     const pickup = findPickup(world, tank)
     const flagGoal = world.objective === 'ctf' ? ctfGoal(world, tank) : null
 
-    if (flagGoal) {
-      brain.mode = 'flag'
-    } else if (healthRatio < profile.retreatAt) brain.mode = 'retreat'
+    const lowAmmo = botRemaining(tank) <= BOT_LOW_AMMO
+    const seekingAmmo = lowAmmo && pickup?.kind === 'ammo'
+
+    if (seekingAmmo) brain.mode = 'pickup'
+    else if (flagGoal) brain.mode = 'flag'
+    else if (healthRatio < profile.retreatAt) brain.mode = 'retreat'
     else if (target) brain.mode = 'engage'
     else if (pickup) brain.mode = 'pickup'
     else brain.mode = 'patrol'
 
-    if (flagGoal) {
-      brain.waypoint = flagGoal
-    } else if (brain.mode === 'pickup' && pickup) {
+    if (brain.mode === 'pickup' && pickup) {
       brain.waypoint = { x: pickup.x, y: pickup.y }
+    } else if (flagGoal) {
+      brain.waypoint = flagGoal
     }
     if (
       brain.mode === 'patrol' &&
@@ -138,7 +141,9 @@ export function sampleBot(world: World, tank: Tank, dt: number): PlayerControls 
 
   const minRange = tank.weapon === 'rocket' ? 130 : 0
   const aimOk = target !== null && Math.abs(angleDiff(tank.turretAngle, aimAngle)) < 0.14
+  const hasAmmo = botRemaining(tank) > 0
   const fire =
+    hasAmmo &&
     target !== null &&
     visible &&
     aimOk &&
@@ -195,6 +200,16 @@ export function chooseWeapon(tank: Tank, distance: number, visible: boolean): We
   return 'cannon'
 }
 
+/** Total shots a bot has left across every weapon it carries. */
+export function botRemaining(tank: Tank): number {
+  let total = 0
+  for (const id of tank.weapons) {
+    const count = tank.ammo[id]
+    if (Number.isFinite(count)) total += Math.max(0, count)
+  }
+  return total
+}
+
 /** Objective waypoint for bots in capture-the-flag matches. */
 function ctfGoal(world: World, tank: Tank): { x: number; y: number } | null {
   if (world.flags.length < 2) return null
@@ -216,18 +231,25 @@ function ctfGoal(world: World, tank: Tank): { x: number; y: number } | null {
 }
 
 function findPickup(world: World, tank: Tank): Pickup | null {
-  if (tank.hp / tank.maxHp > 0.85 && tank.ammo.mg + tank.ammo.rocket + tank.ammo.spread > 40) {
-    return null
-  }
+  const remaining = botRemaining(tank)
+  const healthOk = tank.hp / tank.maxHp > 0.85
+  if (healthOk && remaining > BOT_LOW_AMMO) return null
+  const outOfAmmo = remaining <= 0
+  const maxDist = outOfAmmo ? Number.POSITIVE_INFINITY : 420
   let best: Pickup | null = null
   let bestScore = Number.POSITIVE_INFINITY
   for (const pickup of world.pickups) {
     if (!pickup.alive || pickup.life < 1) continue
+    // A bot with no shots left only cares about ammo pickups.
+    if (outOfAmmo && pickup.kind !== 'ammo') continue
     const d = dist(tank.x, tank.y, pickup.x, pickup.y)
-    if (d > 420) continue
+    if (d > maxDist) continue
     let value = pickupValue(pickup.kind)
     if (pickup.kind === 'health' && tank.hp / tank.maxHp > 0.7) value *= 0.4
-    if (pickup.kind === 'ammo' && tank.ammo.mg + tank.ammo.rocket + tank.ammo.spread > 120) value *= 0.4
+    if (pickup.kind === 'ammo') {
+      if (remaining <= BOT_LOW_AMMO) value *= 2.5
+      else if (remaining > BOT_AMMO * 2) value *= 0.4
+    }
     const score = d - value * 1.6
     if (score < bestScore) {
       bestScore = score

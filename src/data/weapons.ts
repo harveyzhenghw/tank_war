@@ -1,4 +1,5 @@
 import type { WeaponId } from '../engine/types'
+import { BOT_AMMO } from './balance'
 
 export interface WeaponDef {
   id: WeaponId
@@ -215,6 +216,19 @@ export function startingAmmo(): Record<WeaponId, number> {
     rail: 5,
     plasma: 10,
     flame: 260,
+  }
+}
+
+/** Every weapon a bot carries starts with BOT_AMMO shots. */
+export function botAmmo(weapons: WeaponId[]): Record<WeaponId, number> {
+  return {
+    cannon: weapons.includes('cannon') ? BOT_AMMO : 0,
+    mg: weapons.includes('mg') ? BOT_AMMO : 0,
+    rocket: weapons.includes('rocket') ? BOT_AMMO : 0,
+    spread: weapons.includes('spread') ? BOT_AMMO : 0,
+    rail: weapons.includes('rail') ? BOT_AMMO : 0,
+    plasma: weapons.includes('plasma') ? BOT_AMMO : 0,
+    flame: weapons.includes('flame') ? BOT_AMMO : 0,
   }
 }
 

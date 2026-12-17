@@ -1,5 +1,5 @@
 import type { FlagState, World } from '../types'
-import { FLAG_PICKUP_RADIUS, FLAG_RETURN_TIME } from '../../data/balance'
+import { FLAG_CARRY_LIMIT, FLAG_PICKUP_RADIUS, FLAG_RETURN_TIME } from '../../data/balance'
 import { dist } from '../math'
 import { hasLineOfSight } from '../world'
 
@@ -75,6 +75,13 @@ export function updateFlags(world: World, dt: number): 'player' | 'enemy' | null
       flag.y = carrier.y
       if (carrier.team === 0) flag.revealed = true
 
+      // A flag cannot stay out of its base forever: a long carry sends it home.
+      flag.returnTimer = Math.max(0, flag.returnTimer - dt)
+      if (flag.returnTimer === 0) {
+        returnHome(world, flag)
+        continue
+      }
+
       const ownFlag = world.flags.find((candidate) => candidate.team === carrier.team)
       if (
         ownFlag &&
@@ -102,7 +109,7 @@ export function updateFlags(world: World, dt: number): 'player' | 'enemy' | null
       if (dist(tank.x, tank.y, flag.x, flag.y) < FLAG_PICKUP_RADIUS + tank.radius) {
         flag.carriedBy = tank.id
         flag.dropped = false
-        flag.returnTimer = 0
+        flag.returnTimer = FLAG_CARRY_LIMIT
         flag.x = tank.x
         flag.y = tank.y
         if (tank.playerIndex !== null) flag.revealed = true

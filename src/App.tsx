@@ -128,6 +128,8 @@ export default function App() {
 
     return (
       <GameScreen
+        // A new match must mount a fresh screen, so no result overlay carries over.
+        key={`${screen.options.mode}:${screen.options.levelId ?? screen.options.mapId}:${screen.options.seed ?? 0}`}
         options={screen.options}
         settings={settings}
         coins={progress.coins}

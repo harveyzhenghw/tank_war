@@ -86,9 +86,8 @@ On coarse-pointer devices a dual-stick overlay appears (configurable in Settings
 
 Ten hand-built operations across ten maps with persistent unlocks and best scores. The
 **campaign difficulty** is chosen on the campaign screen and applies to every operation in
-the run; each operation also shows the tier it was designed around. Enemy strength also
-ramps across the campaign: the opening operations are deliberately gentle, while the final
-operations fight close to the full strength of the selected difficulty tier.
+the run; each operation also shows the tier it was designed around. Enemy strength also ramps across the campaign: the opening operations are deliberately gentle, while the final
+operations fight at about 85% of the selected difficulty tier.
 
 1. **First Contact** — Downtown, elimination, 3 hostiles.
 2. **Greenway Sweep** — Greenway park, elimination, 4 hostiles.
@@ -124,6 +123,8 @@ player-following camera, two fortified bases and a river between them.
 - The first flag captured wins. If the enemy carries your flag home, you lose.
 - Carriers are slowed, drop the flag when destroyed, and respawn after 6 seconds.
 - A dropped flag automatically returns home after 18 seconds.
+- A flag that is carried for 45 seconds is returned home, so it can never stay out of its
+  base. The HUD counts down to the return.
 - The enemy flag is hidden on the minimap until you spot it, then stays revealed.
 
 The same rules drive campaign operation 9, so the campaign contains one flag operation.

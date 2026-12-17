@@ -13,7 +13,7 @@ import {
   COINS_PER_KILL,
   type EnemyTuning,
 } from '../data/balance'
-import { CORE_WEAPONS, WEAPON_ORDER, startingAmmo } from '../data/weapons'
+import { CORE_WEAPONS, WEAPON_ORDER, botAmmo, startingAmmo } from '../data/weapons'
 import { DEFAULT_SKIN, SKINS } from '../data/skins'
 import { boosterEffects } from '../data/boosters'
 import { bossAmmo, bossDifficultyScale, type BossDef } from '../data/bosses'
@@ -174,7 +174,7 @@ export function spawnBot(
     fireScale: profile.fireScale * (tuning?.reloadMul ?? 1),
     damageScale: tuning?.damageMul ?? 1,
     weapons: CORE_WEAPONS,
-    ammo: playerAmmo(CORE_WEAPONS, 1),
+    ammo: botAmmo(CORE_WEAPONS),
   })
 }
 

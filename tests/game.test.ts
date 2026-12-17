@@ -394,6 +394,64 @@ describe('capture the flag', () => {
     expect(result!.victory).toBe(false)
     expect(result!.detail.toLowerCase()).toContain('flag')
   })
+
+  it('returns a flag home when it is carried for too long', () => {
+    const game = new Game({
+      mode: 'ctf',
+      mapId: 'frontier',
+      objective: 'ctf',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 0,
+      seed: 97,
+    })
+
+    advance(game, 3.2)
+    const points = game.world.map.flagPoints!
+    const player = players(game)[0]
+    player.spawnProtection = 0
+
+    player.x = points.enemy.x
+    player.y = points.enemy.y
+    advance(game, 0.1)
+    const enemyFlag = game.world.flags.find((flag) => flag.team === 1)!
+    expect(enemyFlag.carriedBy).toBe(player.id)
+
+    // Hold the flag in open ground and never take it to the player base.
+    player.x = 800
+    player.y = 600
+    advance(game, 40)
+    expect(enemyFlag.carriedBy).toBe(player.id)
+
+    advance(game, 8)
+    expect(enemyFlag.carriedBy).toBeNull()
+    expect(enemyFlag.dropped).toBe(false)
+    expect(enemyFlag.x).toBeCloseTo(enemyFlag.homeX)
+    expect(enemyFlag.y).toBeCloseTo(enemyFlag.homeY)
+  })
+
+  it('counts down to the return in the HUD', () => {
+    const game = new Game({
+      mode: 'ctf',
+      mapId: 'frontier',
+      objective: 'ctf',
+      difficulty: 'normal',
+      players: 1,
+      botCount: 1,
+      seed: 98,
+    })
+
+    advance(game, 3.2)
+    const points = game.world.map.flagPoints!
+    const bot = game.world.tanks.find((tank) => tank.isBot)!
+    bot.ai = null
+    bot.spawnProtection = 0
+    bot.x = points.player.x
+    bot.y = points.player.y
+    advance(game, 0.1)
+
+    expect(game.getHud().detail).toContain('returns in')
+  })
 })
 
 describe('bosses', () => {

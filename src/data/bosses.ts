@@ -1,5 +1,5 @@
 import type { Difficulty, WeaponId } from '../engine/types'
-import { WEAPONS } from './weapons'
+import { botAmmo } from './weapons'
 
 export interface BossDef {
   id: string
@@ -95,18 +95,6 @@ export function bossDifficultyScale(difficulty: Difficulty): number {
 }
 
 export function bossAmmo(weapons: WeaponId[]): Record<WeaponId, number> {
-  const ammo: Record<WeaponId, number> = {
-    cannon: Number.POSITIVE_INFINITY,
-    mg: 0,
-    rocket: 0,
-    spread: 0,
-    rail: 0,
-    plasma: 0,
-    flame: 0,
-  }
-  for (const id of weapons) {
-    if (id === 'cannon') continue
-    ammo[id] = Math.max(4, Math.round((WEAPONS[id].ammo ?? 4) * 1.6))
-  }
-  return ammo
+  // Bosses follow the same per-weapon bot ammo limit.
+  return botAmmo(weapons)
 }

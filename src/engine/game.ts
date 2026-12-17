@@ -467,11 +467,12 @@ export class Game {
         const enemyFlag = w.flags.find((flag) => flag.team === 1)
         if (!ownFlag || !enemyFlag) return 'Capture the flag'
         if (enemyFlag.carriedBy !== null) return 'Carry the enemy flag home'
+        const backIn = ` · returns in ${Math.max(1, Math.ceil(ownFlag.returnTimer))}s`
         if (ownFlag.carriedBy !== null) {
           const carrier = w.tanks.find((tank) => tank.id === ownFlag.carriedBy)
-          return carrier ? `Your flag taken by ${carrier.name}` : 'Your flag was taken'
+          return carrier ? `Your flag taken by ${carrier.name}${backIn}` : 'Your flag was taken'
         }
-        if (ownFlag.dropped) return 'Recover your flag'
+        if (ownFlag.dropped) return `Recover your flag${backIn}`
         return enemyFlag.revealed ? 'Enemy flag located' : 'Search for the enemy flag'
       }
     }

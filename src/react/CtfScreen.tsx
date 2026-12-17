@@ -93,6 +93,7 @@ export function CtfScreen({ onStart, onBack }: Props) {
             <li>Crate barricades can be blasted open for risky shortcuts.</li>
             <li>If the enemy takes your flag, stop the carrier and recover it.</li>
             <li>A dropped flag returns home after 18 seconds.</li>
+            <li>A flag carried for 45 seconds always goes back to its base.</li>
             <li>First flag captured wins. Destroyed tanks respawn after 6 seconds.</li>
           </ul>
           <div className="level-meta" style={{ margin: '14px 0 16px' }}>
