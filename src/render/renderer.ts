@@ -982,7 +982,8 @@ export class Renderer {
     const ctx = this.ctx
     for (const p of world.projectiles) {
       const speed = Math.hypot(p.vx, p.vy) || 1
-      const trail = p.weapon === 'rail' ? 52 : p.weapon === 'flame' ? 12 : 26
+      const trail =
+        p.weapon === 'rail' || p.weapon === 'laser' ? 52 : p.weapon === 'flame' ? 12 : 26
       const tx = p.x - (p.vx / speed) * Math.min(trail, speed * 0.05)
       const ty = p.y - (p.vy / speed) * Math.min(trail, speed * 0.05)
 
@@ -996,7 +997,7 @@ export class Renderer {
       }
 
       ctx.strokeStyle = p.color
-      ctx.globalAlpha = p.weapon === 'rail' ? 0.9 : 0.5
+      ctx.globalAlpha = p.weapon === 'rail' || p.weapon === 'laser' ? 0.9 : 0.5
       ctx.lineWidth = p.weapon === 'flame' ? p.radius * 1.6 : p.radius * 1.1
       ctx.beginPath()
       ctx.moveTo(tx, ty)
@@ -1004,8 +1005,8 @@ export class Renderer {
       ctx.stroke()
       ctx.globalAlpha = 1
 
-      if (p.weapon === 'rocket') {
-        ctx.fillStyle = '#ffb35c'
+      if (p.weapon === 'rocket' || p.weapon === 'guided' || p.weapon === 'mortar') {
+        ctx.fillStyle = p.weapon === 'guided' ? '#a7ffe0' : '#ffb35c'
         ctx.beginPath()
         ctx.arc(tx, ty, p.radius * 0.9, 0, TAU)
         ctx.fill()

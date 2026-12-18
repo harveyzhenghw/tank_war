@@ -5,6 +5,7 @@ import {
   type NetworkConditions,
 } from '../net/simulate'
 import type { ConnectionState } from '../online/useConnectionState'
+import type { InputHealth } from '../online/useOnlineMatch'
 
 interface NetSample {
   sentPerSec: number
@@ -29,6 +30,7 @@ interface NetDebugOverlayProps {
   onClose: () => void
   room: Room | null
   getStats: () => { sentPerSec: number; receivedPerSec: number }
+  getInputHealth: () => InputHealth | null
   conditions: NetworkConditions | null
   relayOnly: boolean
   connection: ConnectionState
@@ -75,17 +77,24 @@ export function NetDebugOverlay({
   onClose,
   room,
   getStats,
+  getInputHealth,
   conditions,
   relayOnly,
   connection,
 }: NetDebugOverlayProps) {
   const [sample, setSample] = useState<NetSample | null>(null)
+  const [inputHealth, setInputHealth] = useState<InputHealth | null>(null)
   const getStatsRef = useRef(getStats)
+  const getInputHealthRef = useRef(getInputHealth)
   getStatsRef.current = getStats
+  getInputHealthRef.current = getInputHealth
 
   useEffect(() => {
     if (!open) return
-    const read = () => setSample(readSample(room, getStatsRef.current))
+    const read = () => {
+      setSample(readSample(room, getStatsRef.current))
+      setInputHealth(getInputHealthRef.current())
+    }
     read()
     const timer = window.setInterval(read, 250)
     return () => window.clearInterval(timer)
@@ -118,6 +127,31 @@ export function NetDebugOverlay({
         ['ICE', relayOnly ? 'relay only (TURN)' : 'normal'],
       ]
     : []
+
+  if (inputHealth) {
+    rows.push([
+      'Input',
+      inputHealth.role === 'host'
+        ? `session ${inputHealth.session}`
+        : `session ${inputHealth.session} · sent ${inputHealth.sent} · ack ${inputHealth.acked}`,
+    ])
+    if (inputHealth.role === 'guest') {
+      rows.push([
+        'Input age',
+        inputHealth.sentAgeMs === null ? '—' : `${Math.round(inputHealth.sentAgeMs)} ms`,
+      ])
+      if (inputHealth.warning) rows.push(['Controls', 'STALE — waiting for ack'])
+    } else {
+      for (const peer of inputHealth.peers) {
+        rows.push([
+          `Peer ${peer.id.slice(0, 6)}`,
+          `session ${peer.session ?? '—'} · seq ${peer.seq} · ${
+            peer.ageMs === null ? 'no input' : `${Math.round(peer.ageMs)} ms`
+          }`,
+        ])
+      }
+    }
+  }
 
   return (
     <aside className="net-debug" aria-label="Network debug overlay">

@@ -156,7 +156,7 @@ latest snapshot for smooth remote tanks.
     target wins.
   - **Elimination rounds** — one life per round, first to 1–5 round wins. Each round opens
     with a short countdown and the next starts automatically after a 3-second break.
-- 110 HP, all seven weapons with starting ammo, and pickups on every map.
+- 110 HP, all ten weapons with starting ammo, and pickups on every map.
 - A rematch restarts the series with the same settings, and the host can return to the lobby
   without closing the room so new players can join.
 - Late joiners wait in the lobby until the next match.
@@ -165,7 +165,10 @@ latest snapshot for smooth remote tanks.
   The **Drive mode** setting applies online too.
 - Invite links look like `?room=XXXX` and auto-fill and join the room.
 - Disconnects show **Reconnecting…** while the host holds the slot for 30 seconds; the
-  player rejoins with the same stable ID when the network returns.
+  player rejoins with the same stable ID when the network returns. Input streams carry a
+  session id, so a guest that reconnects or reloads regains control automatically. If the
+  host stops acknowledging inputs, the guest shows **Controls reconnecting…** instead of
+  sitting in a silently frozen tank.
 - Host migration is available behind `VITE_HOST_MIGRATION=true` (see `.env.example`). It
   moves authority to the longest-present client after a 5-second takeover window. The new
   host cannot recover a snapshot-perfect round, so the match honestly restarts from the
@@ -194,7 +197,7 @@ Append these query parameters in development or when testing a preview build:
 
 | Parameter | Effect |
 | --------- | ------ |
-| `?debug=1` | Opens the network overlay (role, RTT, bytes/s, peers, epoch, ICE mode). A three-finger tap toggles it on touch devices. |
+| `?debug=1` | Opens the network overlay (role, RTT, bytes/s, peers, epoch, ICE mode, input session/seq/ack). A three-finger tap toggles it on touch devices. |
 | `?lag=150&jitter=50&loss=5` | Delays and drops outgoing gameplay messages to imitate a worse link. Heartbeats stay reliable so the room is not torn down by the simulator. |
 | `?relay=1` | Forces `iceTransportPolicy: 'relay'`, so only TURN candidates are used. Fails on purpose when TURN is not configured. |
 
@@ -202,29 +205,39 @@ See `TESTING.md` for the manual acceptance checklist and recorded results.
 
 ## Weapons
 
-| Weapon        | Ammo        | Notes                                              |
-| ------------- | ----------- | -------------------------------------------------- |
-| Cannon        | Unlimited   | Reliable mid-range damage.                          |
-| Machine gun   | 320         | Fast, low damage per round, best at range.          |
-| Rocket        | 8           | Slow, heavy, 76-unit splash; levels cover.          |
-| Scatter       | 28          | Five pellets, devastating up close, short range.    |
-| Railgun       | 5           | Store unlock. Hyper-velocity slug pierces two tanks. |
-| Plasma        | 10          | Store unlock. Slow orb with a 105-unit splash.       |
-| Flamer        | 260         | Store unlock. Automatic, short-range flame stream.   |
+| Weapon         | Ammo | Notes                                                 |
+| -------------- | ---- | ----------------------------------------------------- |
+| Cannon         | ∞    | Reliable mid-range emergency weapon, never runs dry.    |
+| Machine gun    | 160  | Fast, low damage per round, best at range.             |
+| Rocket         | 6    | Slow, heavy, 76-unit splash; levels cover.             |
+| Scatter        | 18   | Five pellets, devastating up close, short range.       |
+| Railgun        | 4    | Store unlock. Hyper-velocity slug pierces two tanks.   |
+| Plasma         | 6    | Store unlock. Slow orb with a 105-unit splash.         |
+| Flamer         | 120  | Store unlock. Automatic, short-range flame stream.     |
+| Guided Missile | 4    | Store unlock. Hunts the nearest enemy for 2.6 seconds. |
+| Mortar         | 5    | Store unlock. Slow shell with a 130-unit splash.       |
+| Pulse Laser    | 90   | Store unlock. Rapid pinpoint beam at range.            |
+
+Every limited weapon has a hard reserve cap and an ammo pickup adds a fixed top-up without
+exceeding it. The Ammo Belt booster raises both the starting reserve and the cap. Press
+`1`–`9` or `0` to select a weapon directly, or `Tab` to cycle through all ten. Reviving
+keeps the weapon you died with; if its reserve is empty you fall back to the cannon.
 
 Crates, rocks, trees and buildings are destructible; the map border and fences are not.
-Destroyed cover leaves rubble and opens new firing lanes. Rockets and destroyed tanks emit
-splash damage with distance falloff and a damage floor.
+Destroyed cover leaves rubble and opens new firing lanes. Explosive weapons and destroyed
+tanks emit splash damage with distance falloff and a damage floor.
 
 ## Store, coins and loadouts
 
 Every hostile tank destroyed by a human player earns **10 coins** in Campaign and Skirmish.
-Local Versus does not award coins, and store weapons/boosters are disabled there for
-fairness. Coins are banked when a match ends and shown on the result screen.
+Local Versus does not award coins and gives both players the full arsenal with no boosters,
+so purchases never decide that matchup. Coins are banked when a match ends and shown on the
+result screen.
 
 The **Store** on the main menu sells:
 
-- **Weapons** — permanently unlock the Railgun (280), Plasma (320) and Flamer (220).
+- **Weapons** — permanently unlock the Railgun (280), Plasma (320), Flamer (220), Guided
+  Missile (360), Mortar (240) and Pulse Laser (300).
 - **Boosters** — permanent upgrades. Equip up to two: Ammo Belt, Reinforced Hull,
   Composite Armour, Quick Loader, Combat Stim and Reactive Shield.
 - **Skins** — eight tank paint jobs, from Desert Tan (60) to Gold Commander (450).
@@ -300,7 +313,7 @@ writes `public/icons/icon-192.png`, `icon-512.png` and a maskable variant using 
 
 ## Tests
 
-`npm test` runs 209 tests across 16 suites:
+`npm test` runs 214 tests across 17 suites:
 
 - `math` — circle/rect resolution, segment intersection, view fitting, follow camera, angle
   helpers.
@@ -308,7 +321,9 @@ writes `public/icons/icon-192.png`, `icon-512.png` and a maskable variant using 
 - `maps` — every arena's spawns are free, destructible cover has finite HP, walls do not,
   borders exist, terrain is painted, the capture square is clear, Frontier has flags and a
   follow camera, and campaign references valid maps and bosses.
-- `weapons` — weapon tables, ammo, pellet spread, refill caps, piercing and store prices.
+- `weapons` — ten weapon tables, ammo caps, pellet spread, refill caps, piercing, guided
+  settings and store prices.
+- `gameplay-improvements` — guided missile homing and revive weapon persistence.
 - `damage` — armour, shields, plating cap, kill credit/score/coins, splash falloff, crate,
   rock, tree and building destruction, respawn timers.
 - `store` — purchases, affordability, skins, booster slots, loadouts and difficulty names.
@@ -317,7 +332,7 @@ writes `public/icons/icon-192.png`, `icon-512.png` and a maskable variant using 
   targets, survival wave timing, CTF flag capture win/loss, boss spawning and enrage, HUD
   snapshots, countdown gating, long idle simulation staying finite.
 - `online-sim` — 2–4 player online matches, free-for-all/team/elimination rules, match
-  settings validation, compact snapshots and client view smoothing.
+  settings validation, input session recovery, compact snapshots and client view smoothing.
 - `net-*` — room handshake, roster, reconnect and migration, envelope validation, room
   codes, ICE/signaling config and lag/jitter/loss parsing.
 

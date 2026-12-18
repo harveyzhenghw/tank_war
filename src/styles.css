@@ -2290,6 +2290,13 @@ kbd {
   pointer-events: none;
 }
 
+.online-banner.warn {
+  top: 46px;
+  border-color: rgba(240, 182, 75, 0.55);
+  background: rgba(72, 45, 16, 0.92);
+  color: #ffd48a;
+}
+
 .online-scoreboard {
   flex-wrap: wrap;
 }

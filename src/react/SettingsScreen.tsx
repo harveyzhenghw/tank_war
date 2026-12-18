@@ -160,7 +160,7 @@ export function SettingsScreen({ settings, onChange, onBack }: Props) {
         <div className="panel">
           <div className="panel-title">Player 1 bindings</div>
           <p style={{ color: 'var(--muted)', fontSize: 12, marginBottom: 12 }}>
-            Turret aims with the mouse. Q/E rotate it manually, 1–4 pick a weapon, right
+            Turret aims with the mouse. Q/E rotate it manually, 1–9/0 pick a weapon, right
             mouse triggers overdrive.
           </p>
           {BIND_LABELS.map(({ key, label }) => (

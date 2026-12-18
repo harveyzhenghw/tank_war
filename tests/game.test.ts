@@ -4,6 +4,7 @@ import type { MatchResult } from '../src/engine/api'
 import { killTank } from '../src/engine/systems/damage'
 import { CAMPAIGN_ENEMY_MODS, DIFFICULTY } from '../src/data/balance'
 import { BOSSES } from '../src/data/bosses'
+import { WEAPON_ORDER } from '../src/data/weapons'
 import type { Tank } from '../src/engine/types'
 
 const STEP = 1 / 60
@@ -32,6 +33,8 @@ describe('versus', () => {
     expect(game.world.tanks.some((tank) => tank.isBot)).toBe(false)
     expect(players(game)[0].name).toBe('P1')
     expect(players(game)[1].name).toBe('P2')
+    expect(players(game)[0].weapons).toEqual(WEAPON_ORDER)
+    expect(players(game)[1].weapons).toEqual(WEAPON_ORDER)
   })
 
   it('ends in victory when player two is destroyed', () => {
@@ -259,15 +262,7 @@ describe('hud snapshots', () => {
     expect(hud.wavesTotal).toBe(1)
 
     const weapons = hud.players[0].weapons
-    expect(weapons.map((weapon) => weapon.id)).toEqual([
-      'cannon',
-      'mg',
-      'rocket',
-      'spread',
-      'rail',
-      'plasma',
-      'flame',
-    ])
+    expect(weapons.map((weapon) => weapon.id)).toEqual(WEAPON_ORDER)
     expect(weapons.find((weapon) => weapon.id === 'cannon')!.ammo).toBeNull()
     expect(weapons.find((weapon) => weapon.id === 'mg')!.ammo).toBeGreaterThan(0)
     expect(hud.coins).toBe(0)

@@ -52,7 +52,8 @@ export function ControlsScreen({ onBack }: Props) {
                 <td>Weapons</td>
                 <td>
                   <kbd>1</kbd> cannon · <kbd>2</kbd> MG · <kbd>3</kbd> rocket · <kbd>4</kbd>{' '}
-                  scatter · <kbd>5</kbd> rail · <kbd>6</kbd> plasma · <kbd>7</kbd> flamer
+                  scatter · <kbd>5</kbd> rail · <kbd>6</kbd> plasma · <kbd>7</kbd> flamer ·{' '}
+                  <kbd>8</kbd> guided · <kbd>9</kbd> mortar · <kbd>0</kbd> laser
                 </td>
               </tr>
               <tr>

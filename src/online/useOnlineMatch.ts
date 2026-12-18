@@ -8,6 +8,7 @@ import type { HudSnapshot, PlayerHud } from '../engine/api'
 import type { PlayerId, Room } from '../net/types'
 import { Renderer } from '../render/renderer'
 import { DEFAULT_ONLINE_CONFIG, type OnlineConfig } from './config'
+import { shouldAcceptInput } from './inputSession'
 import { applySnapshot, createViewWorld, extrapolateWorld } from './view'
 import {
   PROTOCOL_VERSION,
@@ -54,9 +55,33 @@ export interface MatchOverInfo {
   standings: MatchStanding[]
 }
 
+export interface InputHealth {
+  role: 'host' | 'guest'
+  session: number
+  /** Last input sequence sent by a guest, or 0 for the host. */
+  sent: number
+  /** Last sequence acknowledged by the host, or 0 for the host. */
+  acked: number
+  /** Age of the most recent input sent by this guest. */
+  sentAgeMs: number | null
+  warning: boolean
+  peers: Array<{
+    id: PlayerId
+    session: number | null
+    seq: number
+    ageMs: number | null
+  }>
+}
+
 const SNAPSHOT_MS = 66
 const REMOTE_TIMEOUT_MS = 500
 const MAX_REMOTE_QUEUE = 120
+const ACK_TIMEOUT_MS = 1200
+const ACK_GAP_LIMIT = 20
+
+function nextInputSession(): number {
+  return 1 + Math.floor(Math.random() * 999_999_999)
+}
 
 function controlsFromInput(input: InputMessage): PlayerControls {
   return {
@@ -99,7 +124,14 @@ export function useOnlineMatch({
   const remoteLastRef = useRef(new Map<PlayerId, InputMessage>())
   const remoteLastAtRef = useRef(new Map<PlayerId, number>())
   const processedSeqRef = useRef(new Map<PlayerId, number>())
+  const inputSessionRef = useRef(new Map<PlayerId, number>())
   const seqRef = useRef(1)
+  const sessionRef = useRef(nextInputSession())
+  const lastAckRef = useRef(0)
+  const lastAckAtRef = useRef(0)
+  const lastInputSentRef = useRef(0)
+  const lastInputSentAtRef = useRef(0)
+  const controlsWarningRef = useRef(false)
   const lastAimRef = useRef({ x: 0, y: 0 })
   const matchOverKeyRef = useRef<string | null>(null)
   const startedRef = useRef(false)
@@ -136,6 +168,12 @@ export function useOnlineMatch({
   const [matchConfig, setMatchConfig] = useState<OnlineConfig>(DEFAULT_ONLINE_CONFIG)
   const matchConfigRef = useRef(matchConfig)
   const hostPausedRef = useRef(false)
+  const [controlsWarning, setControlsWarningState] = useState(false)
+
+  const setControlsWarning = useCallback((value: boolean) => {
+    controlsWarningRef.current = value
+    setControlsWarningState(value)
+  }, [])
 
   const setStartedBoth = useCallback((value: boolean) => {
     startedRef.current = value
@@ -157,7 +195,14 @@ export function useOnlineMatch({
     remoteLastRef.current.clear()
     remoteLastAtRef.current.clear()
     processedSeqRef.current.clear()
+    inputSessionRef.current.clear()
     seqRef.current = 1
+    sessionRef.current = nextInputSession()
+    lastAckRef.current = 0
+    lastAckAtRef.current = 0
+    lastInputSentRef.current = 0
+    lastInputSentAtRef.current = 0
+    setControlsWarning(false)
     matchOverKeyRef.current = null
     netStatsRef.current = {
       at: 0,
@@ -174,7 +219,7 @@ export function useOnlineMatch({
     setRematchRequested(false)
     setMatchConfig(DEFAULT_ONLINE_CONFIG)
     matchConfigRef.current = DEFAULT_ONLINE_CONFIG
-  }, [])
+  }, [setControlsWarning])
 
   useEffect(() => {
     if (!enabled || !room) return
@@ -231,6 +276,7 @@ export function useOnlineMatch({
       return {
         t: 'input',
         v: PROTOCOL_VERSION,
+        session: sessionRef.current,
         seq,
         moveX: Math.max(-1, Math.min(1, controls.moveX)),
         moveY: Math.max(-1, Math.min(1, controls.moveY)),
@@ -388,8 +434,18 @@ export function useOnlineMatch({
         if (!current.isHost) return
         const match = hostMatchRef.current
         if (!match || !match.players.some((player) => player.id === from)) return
-        const processed = processedSeqRef.current.get(from) ?? 0
-        if (message.seq <= processed) return
+        const accepted = shouldAcceptInput(
+          inputSessionRef.current,
+          processedSeqRef.current,
+          from,
+          message,
+          () => {
+            remoteQueuesRef.current.delete(from)
+            remoteLastRef.current.delete(from)
+            remoteLastAtRef.current.delete(from)
+          },
+        )
+        if (!accepted) return
         const queue = remoteQueuesRef.current.get(from) ?? []
         const last = queue[queue.length - 1]
         if (last && message.seq <= last.seq) return
@@ -408,6 +464,21 @@ export function useOnlineMatch({
         snapshotRef.current = message
         lastSnapshotAtRef.current = now
         setReady(true)
+
+        const acked = message.ack[current.myId] ?? 0
+        if (acked !== lastAckRef.current) {
+          lastAckRef.current = acked
+          lastAckAtRef.current = now
+          if (acked > 0) setControlsWarning(false)
+        } else if (
+          seqRef.current > 1 &&
+          !hostPausedRef.current &&
+          message.time > 1 &&
+          now - lastAckAtRef.current > ACK_TIMEOUT_MS
+        ) {
+          const gap = lastInputSentRef.current - acked
+          if (gap > ACK_GAP_LIMIT) setControlsWarning(true)
+        }
 
         for (const name of message.sfx) onSfxRef.current?.(name)
 
@@ -443,7 +514,7 @@ export function useOnlineMatch({
         }
       }
     },
-    [applyStart, buildMatchOver, endMatch],
+    [applyStart, buildMatchOver, endMatch, setControlsWarning],
   )
 
   const playAgain = useCallback(() => {
@@ -465,6 +536,29 @@ export function useOnlineMatch({
     removeOnlinePlayer(match, playerId)
     setPlayersBoth(match.players)
   }, [setPlayersBoth])
+
+  const handlePlayerRejoin = useCallback(
+    (playerId: PlayerId) => {
+      // A reconnected peer may restart its sequence numbers from 1. Clear all
+      // host-side input bookkeeping so the fresh stream is accepted at once.
+      remoteQueuesRef.current.delete(playerId)
+      remoteLastRef.current.delete(playerId)
+      remoteLastAtRef.current.delete(playerId)
+      processedSeqRef.current.delete(playerId)
+      inputSessionRef.current.delete(playerId)
+
+      if (roomRef.current?.myId === playerId) {
+        seqRef.current = 1
+        sessionRef.current = nextInputSession()
+        lastAckRef.current = 0
+        lastAckAtRef.current = 0
+        lastInputSentRef.current = 0
+        lastInputSentAtRef.current = 0
+        setControlsWarning(false)
+      }
+    },
+    [setControlsWarning],
+  )
 
   useEffect(() => {
     if (!enabled || !room || !started) return
@@ -611,6 +705,11 @@ export function useOnlineMatch({
         room.sendTo(room.hostId, input)
         clientAccumulator -= ONLINE_FIXED_STEP
       }
+      const sent = seqRef.current - 1
+      if (sent > lastInputSentRef.current) {
+        lastInputSentRef.current = sent
+        lastInputSentAtRef.current = now
+      }
 
       if (!view || !latest) return
       applySnapshot(view, latest)
@@ -673,6 +772,43 @@ export function useOnlineMatch({
     }
   }, [buildMatchOver, canvasRef, enabled, makeInput, room, sampleControls, started])
 
+  const getInputHealth = useCallback((): InputHealth | null => {
+    const current = roomRef.current
+    if (!current || !startedRef.current) return null
+    const now = performance.now()
+    if (current.isHost) {
+      return {
+        role: 'host',
+        session: sessionRef.current,
+        sent: 0,
+        acked: 0,
+        sentAgeMs: null,
+        warning: controlsWarningRef.current,
+        peers: matchPlayersRef.current
+          .filter((player) => player.id !== current.myId)
+          .map((player) => ({
+            id: player.id,
+            session: inputSessionRef.current.get(player.id) ?? null,
+            seq: processedSeqRef.current.get(player.id) ?? 0,
+            ageMs: remoteLastAtRef.current.has(player.id)
+              ? now - (remoteLastAtRef.current.get(player.id) ?? now)
+              : null,
+          })),
+      }
+    }
+    return {
+      role: 'guest',
+      session: sessionRef.current,
+      sent: lastInputSentRef.current,
+      acked: lastAckRef.current,
+      sentAgeMs: lastInputSentAtRef.current
+        ? now - lastInputSentAtRef.current
+        : null,
+      warning: controlsWarningRef.current,
+      peers: [],
+    }
+  }, [])
+
   return {
     started,
     ready,
@@ -680,6 +816,7 @@ export function useOnlineMatch({
     matchOver,
     rematchRequested,
     hostPaused,
+    controlsWarning,
     matchPlayers,
     matchConfig,
     startMatch,
@@ -687,7 +824,9 @@ export function useOnlineMatch({
     endMatch,
     handleMessage,
     handlePlayerLeft,
+    handlePlayerRejoin,
     getInput: () => inputManagerRef.current,
     getNetStats: () => netStatsRef.current,
+    getInputHealth,
   }
 }

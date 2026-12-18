@@ -1,5 +1,5 @@
-import type { Projectile, World } from '../types'
-import { circleRectIntersect, distSq } from '../math'
+import type { Projectile, Tank, World } from '../types'
+import { circleRectIntersect, clamp, distSq } from '../math'
 import { damageTank, splashDamage } from './damage'
 import { damageObstacle } from '../world'
 import { explosion, sparkBurst, smokePuff } from './particles'
@@ -13,6 +13,8 @@ export function updateProjectiles(world: World, dt: number): void {
       if (p.splash > 0) detonate(world, p, undefined)
       continue
     }
+
+    if (p.homing && p.homing.fuel > 0) updateGuidance(world, p, dt)
 
     const speed = Math.hypot(p.vx, p.vy)
     const steps = Math.max(1, Math.ceil((speed * dt) / 9))
@@ -60,14 +62,69 @@ export function updateProjectiles(world: World, dt: number): void {
     }
 
     if (!consumed) {
-      if (p.weapon === 'rocket' && world.rng.chance(0.55)) {
-        smokePuff(world, p.x, p.y, 8, 'rgba(120,110,100,0.35)')
+      if (
+        (p.weapon === 'rocket' || p.weapon === 'guided') &&
+        world.rng.chance(p.weapon === 'guided' ? 0.7 : 0.55)
+      ) {
+        smokePuff(world, p.x, p.y, p.weapon === 'guided' ? 6 : 8, 'rgba(120,110,100,0.35)')
       }
       survivors.push(p)
     }
   }
 
   world.projectiles = survivors
+}
+
+function guidanceTarget(world: World, p: Projectile): Tank | null {
+  const homing = p.homing
+  if (!homing) return null
+  const targetId = homing.targetId
+  const current =
+    targetId === null
+      ? null
+      : world.tanks.find(
+          (tank) =>
+            tank.id === targetId &&
+            tank.alive &&
+            tank.id !== p.ownerId &&
+            tank.team !== p.team,
+        ) ?? null
+  if (
+    current &&
+    distSq(p.x, p.y, current.x, current.y) <= homing.range * homing.range
+  ) {
+    return current
+  }
+
+  let best: Tank | null = null
+  let bestDistance = homing.range * homing.range
+  for (const tank of world.tanks) {
+    if (!tank.alive || tank.id === p.ownerId || tank.team === p.team) continue
+    const distance = distSq(p.x, p.y, tank.x, tank.y)
+    if (distance > bestDistance) continue
+    best = tank
+    bestDistance = distance
+  }
+  homing.targetId = best?.id ?? null
+  return best
+}
+
+function updateGuidance(world: World, p: Projectile, dt: number): void {
+  const homing = p.homing
+  if (!homing) return
+  homing.fuel = Math.max(0, homing.fuel - dt)
+  const target = guidanceTarget(world, p)
+  if (!target) return
+
+  const speed = Math.hypot(p.vx, p.vy)
+  if (speed <= 0) return
+  const current = Math.atan2(p.vy, p.vx)
+  const desired = Math.atan2(target.y - p.y, target.x - p.x)
+  const delta = Math.atan2(Math.sin(desired - current), Math.cos(desired - current))
+  const maxTurn = homing.turnRate * dt
+  const angle = current + clamp(delta, -maxTurn, maxTurn)
+  p.vx = Math.cos(angle) * speed
+  p.vy = Math.sin(angle) * speed
 }
 
 function detonate(world: World, p: Projectile, directHitId: number | undefined): void {

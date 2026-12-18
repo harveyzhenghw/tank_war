@@ -13,7 +13,7 @@ import {
   COINS_PER_KILL,
   type EnemyTuning,
 } from '../data/balance'
-import { CORE_WEAPONS, WEAPON_ORDER, botAmmo, startingAmmo } from '../data/weapons'
+import { CORE_WEAPONS, WEAPON_ORDER, ammoCap, botAmmo, startingAmmo } from '../data/weapons'
 import { DEFAULT_SKIN, SKINS } from '../data/skins'
 import { boosterEffects } from '../data/boosters'
 import { bossAmmo, bossDifficultyScale, type BossDef } from '../data/bosses'
@@ -110,6 +110,7 @@ export function spawnPlayer(
     weapons: owned,
     skin: skinDef ? skinDef.id : null,
     ammo: playerAmmo(owned, effects?.ammoMul ?? 1),
+    ammoCapMul: effects?.ammoMul ?? 1,
     fireScale: effects?.reloadMul ?? 1,
   })
 
@@ -135,7 +136,7 @@ function playerAmmo(weapons: WeaponId[], ammoMul: number): Record<WeaponId, numb
     if (!weapons.includes(id)) {
       ammo[id] = 0
     } else if (Number.isFinite(ammo[id])) {
-      ammo[id] = Math.floor(ammo[id] * ammoMul)
+      ammo[id] = ammoCap(id, ammoMul)
     }
   }
   return ammo
@@ -235,6 +236,7 @@ interface TankInit {
   weapons?: WeaponId[]
   skin?: SkinId | null
   ammo?: Record<WeaponId, number>
+  ammoCapMul?: number
   radius?: number
   isBoss?: boolean
   bossName?: string | null
@@ -267,6 +269,7 @@ function addTank(world: World, init: TankInit): Tank {
     weapon: 'cannon',
     weapons: init.weapons ?? CORE_WEAPONS,
     ammo: init.ammo ?? startingAmmo(),
+    ammoCapMul: init.ammoCapMul ?? 1,
     skin: init.skin ?? null,
     cooldown: 0,
     reloadScale: init.fireScale ?? 1,
@@ -326,7 +329,16 @@ export function resetTank(tank: Tank, point: Vec2): void {
   tank.cooldown = 0
   tank.recoil = 0
   tank.hitFlash = 0
-  tank.weapon = 'cannon'
+  // Keep the weapon the tank died with. Only drop back to the cannon when the
+  // weapon is no longer in the loadout or its reserve has run dry.
+  if (!tank.weapons.includes(tank.weapon)) tank.weapon = 'cannon'
+  else if (
+    tank.weapon !== 'cannon' &&
+    Number.isFinite(tank.ammo[tank.weapon]) &&
+    tank.ammo[tank.weapon] <= 0
+  ) {
+    tank.weapon = 'cannon'
+  }
   tank.shield = 0
   tank.damageBoost = 0
   tank.speedBoost = 0

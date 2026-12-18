@@ -47,7 +47,7 @@ export function applyPickup(world: World, tank: Tank, pickup: Pickup): void {
           if (Number.isFinite(tank.ammo[id])) tank.ammo[id] = BOT_AMMO
         }
       } else {
-        refillAmmo(tank.ammo)
+        refillAmmo(tank)
       }
       break
     case 'damage':

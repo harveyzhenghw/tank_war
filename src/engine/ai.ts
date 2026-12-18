@@ -194,8 +194,11 @@ export function chooseWeapon(tank: Tank, distance: number, visible: boolean): We
   if (distance < 150 && ammo.flame > 0) return 'flame'
   if (distance < 185 && ammo.spread > 0) return 'spread'
   if (distance > 540 && ammo.rail > 0) return 'rail'
+  if (distance > 300 && ammo.guided > 0) return 'guided'
   if (distance > 300 && ammo.plasma > 0) return 'plasma'
   if (distance > 340 && ammo.rocket > 0) return 'rocket'
+  if (distance > 180 && distance < 520 && ammo.mortar > 0) return 'mortar'
+  if (distance > 200 && ammo.laser > 0) return 'laser'
   if (distance < 470 && ammo.mg > 0 && tank.cooldown > 0.35) return 'mg'
   return 'cannon'
 }

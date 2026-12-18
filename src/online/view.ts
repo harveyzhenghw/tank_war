@@ -50,6 +50,7 @@ function netTankToTank(net: NetTank): Tank {
     weapon: net.weapon,
     weapons: net.weapons,
     ammo,
+    ammoCapMul: 1,
     skin: net.skin,
     cooldown: net.cooldown,
     reloadScale: 1,

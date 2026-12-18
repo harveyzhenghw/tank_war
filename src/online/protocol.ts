@@ -13,7 +13,7 @@ import { normalizeOnlineConfig, type OnlineConfig } from './config'
 import type { OnlineMatch, OnlinePlayer } from './worldSim'
 import { ONLINE_MAX_HUMANS } from './worldSim'
 
-export const PROTOCOL_VERSION = 5
+export const PROTOCOL_VERSION = 6
 
 const WEAPON_IDS = new Set<string>(WEAPON_ORDER)
 const PICKUP_IDS = new Set<string>(['health', 'armor', 'damage', 'speed', 'ammo', 'shield'])
@@ -39,6 +39,8 @@ export interface StartMessage {
 export interface InputMessage {
   t: 'input'
   v: typeof PROTOCOL_VERSION
+  /** Changes when the sender restarts its input stream after a reconnect. */
+  session: number
   seq: number
   moveX: number
   moveY: number
@@ -788,6 +790,7 @@ function parseSnapshot(input: Record<string, unknown>): SnapshotMessage | null {
 
 function parseInput(msg: Record<string, unknown>): InputMessage | null {
   if (
+    !integer(msg.session, 1, Number.MAX_SAFE_INTEGER) ||
     !integer(msg.seq, 0, Number.MAX_SAFE_INTEGER) ||
     !finite(msg.moveX) ||
     !finite(msg.moveY) ||
@@ -805,6 +808,7 @@ function parseInput(msg: Record<string, unknown>): InputMessage | null {
   return {
     t: 'input',
     v: PROTOCOL_VERSION,
+    session: msg.session,
     seq: msg.seq,
     moveX: clamp(msg.moveX, -1, 1),
     moveY: clamp(msg.moveY, -1, 1),

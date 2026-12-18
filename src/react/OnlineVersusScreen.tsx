@@ -125,6 +125,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
 
   const onPlayerRejoin = useCallback((player: PlayerInfo) => {
     setDropped((list) => list.filter((item) => item.id !== player.id))
+    matchApiRef.current?.handlePlayerRejoin(player.id)
   }, [])
 
   const onHostChanged = useCallback(() => {
@@ -383,6 +384,12 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
               )
             )}
 
+            {match.controlsWarning && room.phase !== 'reconnecting' && (
+              <div className="online-banner warn">
+                Controls reconnecting… your inputs are not reaching the host yet.
+              </div>
+            )}
+
             {switchingHost && (
               <div className="overlay">
                 <div className="modal">
@@ -487,7 +494,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
           <div className="online-game-footer">
             <span>
               <kbd>WASD</kbd> / left stick drive · mouse / right stick aim · click /{' '}
-              <kbd>Space</kbd> fire · <kbd>1–7</kbd> weapons · <kbd>Tab</kbd> cycle ·{' '}
+              <kbd>Space</kbd> fire · <kbd>1–9, 0</kbd> weapons · <kbd>Tab</kbd> cycle ·{' '}
               <kbd>Shift</kbd> overdrive
             </span>
             <span className="online-footer-hint">
@@ -502,6 +509,7 @@ export function OnlineVersusScreen({ onBack, settings }: Props) {
         onClose={() => setDebugOpen(false)}
         room={room.room}
         getStats={match.getNetStats}
+        getInputHealth={match.getInputHealth}
         conditions={conditions}
         relayOnly={relayOnly}
         connection={connection}

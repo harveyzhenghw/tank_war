@@ -20,7 +20,7 @@ import {
   type EnemyTuning,
 } from '../data/balance'
 import { BOSSES } from '../data/bosses'
-import { CORE_WEAPONS, WEAPON_ORDER } from '../data/weapons'
+import { WEAPON_ORDER } from '../data/weapons'
 import { DEFAULT_SKIN } from '../data/skins'
 import {
   addPickup,
@@ -115,7 +115,7 @@ export class Game {
     const spawns = w.map.playerSpawns
     const versus = this.options.mode === 'versus'
     const playerLoadout = versus
-      ? { weapons: CORE_WEAPONS, skin: DEFAULT_SKIN, boosters: [] }
+      ? { weapons: WEAPON_ORDER, skin: DEFAULT_SKIN, boosters: [] }
       : this.options.loadout
 
     spawnPlayer(w, 0, spawns[0], playerLoadout, 0)
@@ -125,7 +125,7 @@ export class Game {
         1,
         spawns[1] ?? spawns[0],
         {
-          weapons: versus ? CORE_WEAPONS : playerLoadout.weapons,
+          weapons: playerLoadout.weapons,
           skin: null,
           boosters: versus ? [] : playerLoadout.boosters,
         },

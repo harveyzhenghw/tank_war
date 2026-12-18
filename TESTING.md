@@ -15,8 +15,8 @@ npm run build
 npm run lint
 ```
 
-Last recorded run: typecheck clean, **209 tests passed**, build clean, lint 0 errors,
-0 warnings.
+Last recorded run: typecheck clean, **214 tests passed**, build clean, lint 0 errors,
+0 warnings (the existing >500 kB bundle-size notice remains).
 
 Automated coverage relevant to online play:
 
@@ -25,7 +25,9 @@ Automated coverage relevant to online play:
 - `tests/net-simulate.test.ts` — `?lag` / `?jitter` / `?loss` parsing and clamping,
   `?relay`, `?debug`.
 - `tests/online-sim.test.ts` — 2–4 player arena simulation, compact snapshot round-trip,
-  free-for-all/team/elimination rules, match settings validation, and view smoothing.
+  free-for-all/team/elimination rules, match settings validation, input session recovery,
+  and view smoothing.
+- `tests/gameplay-improvements.test.ts` — guided missile homing and revive weapon memory.
 - `tests/interpolation.test.ts` — snapshot buffering, interpolation and extrapolation caps.
 
 ## Setup
@@ -57,6 +59,10 @@ Automated coverage relevant to online play:
 - [ ] Stay away longer than 30 seconds; the slot is removed and the roster shrinks.
 - [ ] Disable Wi-Fi for 6–8 seconds, then re-enable it. The client reconnects on its own
       (retry every ~2 seconds) and the match continues.
+- [ ] Reload the guest tab mid-match, then drive immediately. The tank responds without
+      restarting the room; the host accepts the guest's fresh input session.
+- [ ] If the host stops acknowledging guest inputs, the guest shows **Controls
+      reconnecting…** rather than a normal-looking game with a frozen tank.
 - [ ] Open the same player ID in two tabs. The newer link replaces the older one; the room
       does not accumulate ghosts.
 - [ ] A fifth player is rejected with "That room is full."
@@ -69,6 +75,8 @@ Automated coverage relevant to online play:
 - [ ] Elimination rounds award one win to the last tank standing and reset after the break.
 - [ ] Local movement feels immediate; remote tanks move smoothly rather than teleporting.
 - [ ] Open `?debug=1` and confirm outbound/inbound bytes per second are stable, not zero.
+      On the guest, `session`, `sent` and `ack` advance together; on the host, each peer's
+      `seq` advances and input age stays low.
 - [ ] On `?lag=150&jitter=50`, the local tank still responds immediately, remote tanks lag
       smoothly, and hits resolve on the host.
 - [ ] On `?loss=5`, occasional messages drop without freezing the match.
@@ -110,10 +118,22 @@ silent state loss.
 - [ ] `?debug=1` opens the overlay; the × closes it.
 - [ ] Three-finger tap toggles the overlay on a touch device.
 - [ ] Overlay reports role, phase, epoch, host/me IDs, peers, RTT, bytes/s, totals, dropped
-      messages, connection type, simulator and ICE mode.
+      messages, connection type, simulator, ICE mode, and input session/seq/ack rows.
 - [ ] `?lag=150&jitter=50&loss=5` visibly degrades gameplay traffic; RTT itself is measured
       by reliable heartbeats and may stay low while gameplay lags. That is expected.
 - [ ] `?relay=1` with TURN configured connects through the relay only.
+
+## Phase 7 — weapons and ammo
+
+- [ ] The Store sells all six unlockable weapons; buying the Guided Missile deducts 360
+      coins and it appears in the campaign/skirmish loadout.
+- [ ] Pressing `1`–`9` and `0` selects cannon through Pulse Laser; `Tab` cycles all ten.
+- [ ] Heavy firing empties a limited weapon in a fight; ammo crates top it up without
+      exceeding its cap.
+- [ ] Equipping Ammo Belt raises both the starting reserve and the crate cap.
+- [ ] Dying with a different weapon and reviving keeps that weapon. If its reserve is empty,
+      the tank revives with the cannon instead.
+- [ ] A Guided Missile visibly turns toward a moving enemy and detonates with splash damage.
 
 ## Results log
 

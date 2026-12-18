@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { getMap } from '../src/data/maps'
 import { DIFFICULTY } from '../src/data/balance'
+import { startingAmmo } from '../src/data/weapons'
 import { createWorld, spawnBot, spawnPlayer } from '../src/engine/world'
 import { chooseWeapon, pickTarget } from '../src/engine/ai'
 import type { Obstacle, Tank, World } from '../src/engine/types'
@@ -112,13 +113,16 @@ describe('chooseWeapon', () => {
     const world = makeWorld()
     const tank = addPlayer(world)
     tank.ammo = {
-      cannon: Number.POSITIVE_INFINITY,
+      ...startingAmmo(),
       mg: ammo.mg ?? 0,
       rocket: ammo.rocket ?? 0,
       spread: ammo.spread ?? 0,
       rail: 0,
       plasma: 0,
       flame: 0,
+      guided: 0,
+      mortar: 0,
+      laser: 0,
     }
     tank.cooldown = cooldown
     return tank

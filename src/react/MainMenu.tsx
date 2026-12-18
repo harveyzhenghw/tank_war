@@ -87,7 +87,7 @@ export function MainMenu({
             <span>battlefield</span>
           </h1>
           <p className="blurb">
-            Seven weapons, cover you can blow apart, and no server in the way. Play alone,
+            Ten weapons, cover you can blow apart, and no server in the way. Play alone,
             share one keyboard, or duel a friend online.
           </p>
 

@@ -19,6 +19,7 @@ import {
   serializeSnapshot,
   serializeSnapshotCompact,
 } from '../src/online/protocol'
+import { shouldAcceptInput } from '../src/online/inputSession'
 import { applySnapshot, createViewWorld, extrapolateWorld } from '../src/online/view'
 import {
   DEFAULT_ONLINE_CONFIG,
@@ -269,6 +270,7 @@ describe('online protocol', () => {
       parseNetMessage({
         t: 'input',
         v: PROTOCOL_VERSION - 1,
+        session: 1,
         seq: 1,
         moveX: 0,
         moveY: 0,
@@ -283,12 +285,30 @@ describe('online protocol', () => {
       }),
     ).toBeNull()
     expect(parseNetMessage({ t: 'snap', v: PROTOCOL_VERSION, tick: -1 })).toBeNull()
+    expect(
+      parseNetMessage({
+        t: 'input',
+        v: PROTOCOL_VERSION,
+        seq: 1,
+        moveX: 0,
+        moveY: 0,
+        fire: false,
+        aimX: 0,
+        aimY: 0,
+        steerMode: 'assisted',
+        turretTurn: 0,
+        overdrive: false,
+        cycle: 0,
+        selectWeapon: null,
+      }),
+    ).toBeNull()
   })
 
   it('clamps analog input and keeps weapon selection fields', () => {
     const parsed = parseNetMessage({
       t: 'input',
       v: PROTOCOL_VERSION,
+      session: 42,
       seq: 7,
       moveX: 4,
       moveY: -4,
@@ -303,6 +323,7 @@ describe('online protocol', () => {
     })
     expect(parsed?.t).toBe('input')
     if (parsed?.t === 'input') {
+      expect(parsed.session).toBe(42)
       expect(parsed.moveX).toBe(1)
       expect(parsed.moveY).toBe(-1)
       expect(parsed.turretTurn).toBe(-1)
@@ -332,5 +353,25 @@ describe('online view world', () => {
     const x = tank.x
     extrapolateWorld(view, 0.05)
     expect(tank.x).toBeCloseTo(x + tank.vx * 0.05, 1)
+  })
+})
+
+describe('online input recovery', () => {
+  it('rejects stale sequence numbers until a fresh session starts', () => {
+    const id = ROSTER[1].id
+    const sessions = new Map<string, number>()
+    const processed = new Map<string, number>()
+    let resets = 0
+
+    expect(shouldAcceptInput(sessions, processed, id, { session: 11, seq: 5 })).toBe(true)
+    processed.set(id, 5)
+    expect(shouldAcceptInput(sessions, processed, id, { session: 11, seq: 3 })).toBe(false)
+    expect(
+      shouldAcceptInput(sessions, processed, id, { session: 12, seq: 1 }, () => {
+        resets += 1
+      }),
+    ).toBe(true)
+    expect(resets).toBe(1)
+    expect(processed.has(id)).toBe(false)
   })
 })

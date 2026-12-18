@@ -10,6 +10,9 @@ export type WeaponId =
   | 'rail'
   | 'plasma'
   | 'flame'
+  | 'guided'
+  | 'mortar'
+  | 'laser'
 export type SkinId =
   | 'field'
   | 'desert'
@@ -75,6 +78,17 @@ export interface Pickup {
   alive: boolean
 }
 
+export interface HomingState {
+  /** Tank currently being tracked, or null until a target is acquired. */
+  targetId: number | null
+  /** Maximum radians per second the projectile can turn. */
+  turnRate: number
+  /** Only pursue enemies within this distance. */
+  range: number
+  /** Seconds of guidance left. */
+  fuel: number
+}
+
 export interface Projectile {
   id: number
   ownerId: number
@@ -92,6 +106,7 @@ export interface Projectile {
   armed: number
   pierce: number
   hitIds: number[]
+  homing?: HomingState
 }
 
 export interface Particle {
@@ -147,6 +162,8 @@ export interface Tank {
   weapon: WeaponId
   weapons: WeaponId[]
   ammo: Record<WeaponId, number>
+  /** Booster multiplier applied to limited-ammo caps. */
+  ammoCapMul: number
   skin: SkinId | null
   cooldown: number
   reloadScale: number

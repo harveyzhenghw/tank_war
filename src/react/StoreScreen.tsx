@@ -28,6 +28,9 @@ const WEAPON_BLURB: Record<WeaponId, string> = {
   rail: 'A hyper-velocity slug that punches through two tanks in a line.',
   plasma: 'A slow orb that erupts into a wide splash of superheated gas.',
   flame: 'A short-range automatic stream that punishes anything that gets close.',
+  guided: 'A missile that hunts the nearest enemy. Small payload, big splash.',
+  mortar: 'A slow, heavy shell that detonates into a wide blast zone.',
+  laser: 'A rapid, pinpoint beam that burns through armour at range.',
 }
 
 interface Props {
@@ -219,8 +222,9 @@ function WeaponCard({
   const core = CORE_WEAPONS.includes(id)
   const stats = [
     `DMG ${def.damage}`,
-    def.ammo === null ? 'AMMO ∞' : `AMMO ${def.ammo}`,
+    def.maxAmmo === null ? 'AMMO ∞' : `AMMO ${def.maxAmmo}`,
     `ROF ${(1 / def.cooldown).toFixed(1)}/s`,
+    def.homing ? 'GUIDED' : null,
     def.pierce > 0 ? `PIERCE ${def.pierce}` : def.splash > 0 ? `SPLASH ${def.splash}` : null,
   ].filter(Boolean) as string[]
 

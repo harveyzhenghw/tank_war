@@ -1,4 +1,4 @@
-import type { WeaponId } from '../engine/types'
+import type { HomingState, Tank, WeaponId } from '../engine/types'
 import { BOT_AMMO } from './balance'
 
 export interface WeaponDef {
@@ -8,7 +8,12 @@ export interface WeaponDef {
   damage: number
   speed: number
   cooldown: number
+  /** Starting reserve. `null` means unlimited. */
   ammo: number | null
+  /** Hard reserve cap. `null` means unlimited. */
+  maxAmmo: number | null
+  /** Rounds restored by an ammo pickup. */
+  refill: number
   radius: number
   life: number
   pellets: number
@@ -21,6 +26,7 @@ export interface WeaponDef {
   sfx: 'cannon' | 'mg' | 'rocket' | 'spread' | 'rail' | 'plasma' | 'flame'
   auto: boolean
   barrel: number
+  homing?: Omit<HomingState, 'targetId'>
 }
 
 export const WEAPONS: Record<WeaponId, WeaponDef> = {
@@ -32,6 +38,8 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     speed: 560,
     cooldown: 0.72,
     ammo: null,
+    maxAmmo: null,
+    refill: 0,
     radius: 4,
     life: 2.4,
     pellets: 1,
@@ -52,7 +60,9 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     damage: 6,
     speed: 820,
     cooldown: 0.08,
-    ammo: 320,
+    ammo: 160,
+    maxAmmo: 160,
+    refill: 50,
     radius: 2.4,
     life: 1.15,
     pellets: 1,
@@ -73,7 +83,9 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     damage: 46,
     speed: 340,
     cooldown: 1.6,
-    ammo: 8,
+    ammo: 6,
+    maxAmmo: 6,
+    refill: 2,
     radius: 5,
     life: 3.2,
     pellets: 1,
@@ -94,7 +106,9 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     damage: 9,
     speed: 620,
     cooldown: 1.05,
-    ammo: 28,
+    ammo: 18,
+    maxAmmo: 18,
+    refill: 6,
     radius: 2.6,
     life: 0.68,
     pellets: 5,
@@ -115,7 +129,9 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     damage: 85,
     speed: 1500,
     cooldown: 2.4,
-    ammo: 5,
+    ammo: 4,
+    maxAmmo: 4,
+    refill: 1,
     radius: 3,
     life: 1.4,
     pellets: 1,
@@ -136,7 +152,9 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     damage: 58,
     speed: 430,
     cooldown: 1.9,
-    ammo: 10,
+    ammo: 6,
+    maxAmmo: 6,
+    refill: 2,
     radius: 6,
     life: 3.2,
     pellets: 1,
@@ -157,7 +175,9 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     damage: 4,
     speed: 320,
     cooldown: 0.055,
-    ammo: 260,
+    ammo: 120,
+    maxAmmo: 120,
+    refill: 40,
     radius: 2.2,
     life: 0.42,
     pellets: 1,
@@ -170,6 +190,76 @@ export const WEAPONS: Record<WeaponId, WeaponDef> = {
     sfx: 'flame',
     auto: true,
     barrel: 24,
+  },
+  guided: {
+    id: 'guided',
+    name: 'Guided Missile',
+    short: 'GUD',
+    damage: 54,
+    speed: 300,
+    cooldown: 2.2,
+    ammo: 4,
+    maxAmmo: 4,
+    refill: 1,
+    radius: 5,
+    life: 3.6,
+    pellets: 1,
+    spread: 0,
+    splash: 90,
+    pierce: 0,
+    color: '#67e8b0',
+    tracer: '#c9ffe8',
+    kick: 8,
+    sfx: 'rocket',
+    auto: false,
+    barrel: 28,
+    homing: { turnRate: 2.4, range: 620, fuel: 2.6 },
+  },
+  mortar: {
+    id: 'mortar',
+    name: 'Mortar',
+    short: 'MTR',
+    damage: 38,
+    speed: 250,
+    cooldown: 1.8,
+    ammo: 5,
+    maxAmmo: 5,
+    refill: 2,
+    radius: 6,
+    life: 2.6,
+    pellets: 1,
+    spread: 0.02,
+    splash: 130,
+    pierce: 0,
+    color: '#d9a066',
+    tracer: '#ffe0b0',
+    kick: 9,
+    sfx: 'cannon',
+    auto: false,
+    barrel: 26,
+  },
+  laser: {
+    id: 'laser',
+    name: 'Pulse Laser',
+    short: 'LSR',
+    damage: 8,
+    speed: 1200,
+    cooldown: 0.13,
+    ammo: 90,
+    maxAmmo: 90,
+    refill: 30,
+    radius: 1.8,
+    life: 0.9,
+    pellets: 1,
+    spread: 0.004,
+    splash: 0,
+    pierce: 0,
+    color: '#7df9ff',
+    tracer: '#e0ffff',
+    kick: 0.4,
+    sfx: 'mg',
+    auto: true,
+    barrel: 30,
   },
 }
 
@@ -184,6 +274,9 @@ export const WEAPON_ORDER: WeaponId[] = [
   'rail',
   'plasma',
   'flame',
+  'guided',
+  'mortar',
+  'laser',
 ]
 
 export function isWeaponId(value: string): value is WeaponId {
@@ -195,9 +288,19 @@ export const WEAPON_PRICES: Partial<Record<WeaponId, number>> = {
   rail: 280,
   plasma: 320,
   flame: 220,
+  guided: 360,
+  mortar: 240,
+  laser: 300,
 }
 
-export const PURCHASABLE_WEAPONS: WeaponId[] = ['flame', 'rail', 'plasma']
+export const PURCHASABLE_WEAPONS: WeaponId[] = [
+  'flame',
+  'rail',
+  'plasma',
+  'guided',
+  'mortar',
+  'laser',
+]
 
 /** Evenly spaced pellet offsets across a symmetric spread arc. */
 export function pelletAngles(count: number, spread: number): number[] {
@@ -208,35 +311,35 @@ export function pelletAngles(count: number, spread: number): number[] {
 }
 
 export function startingAmmo(): Record<WeaponId, number> {
-  return {
-    cannon: Number.POSITIVE_INFINITY,
-    mg: 320,
-    rocket: 8,
-    spread: 28,
-    rail: 5,
-    plasma: 10,
-    flame: 260,
+  const ammo = {} as Record<WeaponId, number>
+  for (const id of WEAPON_ORDER) {
+    ammo[id] = WEAPONS[id].ammo ?? Number.POSITIVE_INFINITY
   }
+  return ammo
 }
 
 /** Every weapon a bot carries starts with BOT_AMMO shots. */
 export function botAmmo(weapons: WeaponId[]): Record<WeaponId, number> {
-  return {
-    cannon: weapons.includes('cannon') ? BOT_AMMO : 0,
-    mg: weapons.includes('mg') ? BOT_AMMO : 0,
-    rocket: weapons.includes('rocket') ? BOT_AMMO : 0,
-    spread: weapons.includes('spread') ? BOT_AMMO : 0,
-    rail: weapons.includes('rail') ? BOT_AMMO : 0,
-    plasma: weapons.includes('plasma') ? BOT_AMMO : 0,
-    flame: weapons.includes('flame') ? BOT_AMMO : 0,
+  const ammo = {} as Record<WeaponId, number>
+  for (const id of WEAPON_ORDER) {
+    ammo[id] = weapons.includes(id) && WEAPONS[id].ammo !== null ? BOT_AMMO : 0
   }
+  ammo.cannon = weapons.includes('cannon') ? BOT_AMMO : 0
+  return ammo
 }
 
-export function refillAmmo(ammo: Record<WeaponId, number>): void {
-  ammo.mg = Math.min(480, ammo.mg + 140)
-  ammo.rocket = Math.min(12, ammo.rocket + 4)
-  ammo.spread = Math.min(48, ammo.spread + 18)
-  ammo.rail = Math.min(7, ammo.rail + 2)
-  ammo.plasma = Math.min(14, ammo.plasma + 3)
-  ammo.flame = Math.min(320, ammo.flame + 90)
+export function ammoCap(id: WeaponId, multiplier = 1): number {
+  const max = WEAPONS[id].maxAmmo
+  if (max === null) return Number.POSITIVE_INFINITY
+  return Math.floor(max * Math.max(1, multiplier))
+}
+
+/** Add pickup ammo without ever exceeding the tank's reserve cap. */
+export function refillAmmo(tank: Tank): void {
+  for (const id of WEAPON_ORDER) {
+    const def = WEAPONS[id]
+    if (def.maxAmmo === null || def.refill <= 0) continue
+    const cap = ammoCap(id, tank.ammoCapMul)
+    tank.ammo[id] = Math.min(cap, tank.ammo[id] + def.refill)
+  }
 }

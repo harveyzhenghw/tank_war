@@ -40,6 +40,9 @@ const DIGIT_WEAPONS: Record<string, WeaponId> = {
   Digit5: 'rail',
   Digit6: 'plasma',
   Digit7: 'flame',
+  Digit8: 'guided',
+  Digit9: 'mortar',
+  Digit0: 'laser',
 }
 
 const BLOCKED_KEYS = new Set([

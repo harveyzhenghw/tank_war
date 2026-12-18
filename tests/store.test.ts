@@ -36,6 +36,15 @@ describe('store purchases', () => {
     expect(again.coins).toBe(after.coins)
   })
 
+  it('unlocks the guided missile with earned coins', () => {
+    const price = WEAPON_PRICES.guided ?? 0
+    const start = progress({ coins: price })
+    const after = buyWeapon(start, 'guided')
+    expect(after.coins).toBe(0)
+    expect(after.ownedWeapons).toContain('guided')
+    expect(progressLoadout(after).weapons).toContain('guided')
+  })
+
   it('refuses purchases that cannot be afforded', () => {
     const start = progress({ coins: 10 })
     expect(buyWeapon(start, 'plasma')).toBe(start)

@@ -42,6 +42,7 @@ export function updateFiring(world: World, tank: Tank, controls: PlayerControls)
       armed: 0.03,
       pierce: def.pierce,
       hitIds: [],
+      homing: def.homing ? { targetId: null, ...def.homing } : undefined,
     })
   }
 
